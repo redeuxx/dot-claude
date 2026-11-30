@@ -142,6 +142,38 @@ Choosing **Diff** shows the remote (-) vs local (+) diff of a file (you pick the
 Choosing **Local** aborts the pull and leaves your files untouched. Run push to upload your version.  
 Choosing **Remote** overwrites your local files with the repo version.
 
+## Plugins
+
+Which plugins you use is synced through a shared list, `plugins.json` in the repo: each plugin (`name@marketplace`) as enabled or disabled, plus the source of each marketplace they come from. Plugin files themselves are never copied; each machine installs its own with the `claude plugin` CLI.
+
+**Push** adds the plugin changes made on this machine since its last sync (installed, uninstalled, enabled, disabled) to the shared list. Entries this machine did not change are left as they are, so a push never undoes another machine's changes.
+
+**Pull** asks about each plugin that differs between this machine and the shared list, one at a time:
+
+```
+cloudflare@claude-plugins-official (shared: enabled, here: not installed)
+  [I]nstall / [S]kip / [N]ever on this machine:
+```
+
+| Shared | Here | Choices |
+|---|---|---|
+| enabled | not installed | Install, Skip, Never |
+| enabled | disabled | Enable, Skip, Never |
+| disabled | enabled | Disable, Skip, Never |
+| not listed | installed | Uninstall, Disable, Push back to shared list, Skip, Never (local-only) |
+
+- **Skip** changes nothing and asks again next pull. A push leaves the shared entry alone.
+- **Never** stops asking about that plugin on this machine only, and this machine never pushes it. Never choices are kept in `pluginIgnore` in `~/.claude-sync/config.json`, which is not synced; remove an id there to be asked again.
+- **Uninstall** keeps the plugin's data directory (`--keep-data`).
+- When several plugins need the same kind of answer, you are offered to reuse your answer for the rest.
+- Before installing from a marketplace this machine does not know, pull shows its source and asks first, since its plugins can run code on this machine. Only GitHub `owner/repo`, `https://` and `git@` sources are accepted.
+- A plugin disabled in the shared list and not installed here is not asked about.
+- Changes you made here and have not pushed yet are listed, not asked about.
+
+Without a terminal (e.g. a scheduled pull), or without `claude` on PATH, pull lists the differences and changes nothing. `claude-sync-status` shows the plugin differences too. Changes take effect in new Claude Code sessions.
+
+The first push from any machine creates the shared list. Until one exists, pull leaves plugins alone.
+
 ## Script Updates
 
 When the scripts themselves are a git clone, every script first fetches that clone and tells you if newer versions exist upstream:

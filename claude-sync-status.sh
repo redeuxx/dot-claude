@@ -126,6 +126,33 @@ else
     fi
 fi
 
+# PLUGIN STATUS
+
+plugin_ref=HEAD
+[[ "$fetch_ok" == true ]] && plugin_ref=FETCH_HEAD
+if remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "$repo_dir" "$sync_dir")$PLUGINS_FILE" 2>/dev/null); then
+    plugin_ask=() plugin_push=()
+    while IFS= read -r line; do
+        [[ "$line" == ask$'\t'* ]] && plugin_ask+=("${line#*$'\t'}")
+        [[ "$line" == push$'\t'* ]] && plugin_push+=("${line#*$'\t'}")
+    done < <(get_plugin_differences "$(normalize_plugin_list <<< "$remote_plugins")" \
+        "$(get_local_plugins "$claude_dir")" "$config")
+    if [[ ${#plugin_ask[@]} -eq 0 && ${#plugin_push[@]} -eq 0 ]]; then
+        echo "Plugins: match the shared list"
+    else
+        [[ ${#plugin_ask[@]} -gt 0 ]] && echo "Plugins: ${#plugin_ask[@]} difference(s) to review -> run ./claude-sync-pull.sh"
+        [[ ${#plugin_push[@]} -gt 0 ]] && echo "Plugins: ${#plugin_push[@]} local change(s) -> run ./claude-sync-push.sh"
+        if [[ "$verbose" == true ]]; then
+            for line in "${plugin_ask[@]+"${plugin_ask[@]}"}" "${plugin_push[@]+"${plugin_push[@]}"}"; do
+                IFS=$'\t' read -r id rv lv <<< "$line"
+                echo "  [plugin] $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
+            done
+        fi
+    fi
+else
+    echo "Plugins: no shared plugin list yet -> run ./claude-sync-push.sh to create one"
+fi
+
 # CONFLICT SUMMARY
 
 has_conflicts=false

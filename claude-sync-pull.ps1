@@ -51,6 +51,7 @@ try {
 
 if ($remoteHead -eq $lastSync -and -not $Force) {
     Write-Host "Already up to date."
+    Sync-PluginsAfterPull $claudeDir $syncDir
     exit 0
 }
 
@@ -125,5 +126,9 @@ if ($deleted.Count -gt 0) {
 $config.lastSyncCommit = $remoteHead
 $config.lastSyncTime   = (Get-Date -Format 'o')
 Save-SyncConfig $config
+
+# PLUGINS
+
+Sync-PluginsAfterPull $claudeDir $syncDir
 
 Write-Host "Pull complete."

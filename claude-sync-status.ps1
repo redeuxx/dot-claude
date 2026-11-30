@@ -127,6 +127,37 @@ if ($null -eq $lastSync -or $lastSync -eq '') {
     }
 }
 
+# PLUGIN STATUS
+
+$pluginRef = if ($fetchOk) { 'FETCH_HEAD' } else { 'HEAD' }
+$remotePluginsText = $null
+try {
+    $remotePluginsText = Invoke-Git $repoDir @('show', "${pluginRef}:$(Get-SubdirPrefix $repoDir $syncDir)$script:PluginsFile")
+} catch {}
+if ($null -ne $remotePluginsText) {
+    try {
+        $remotePlugins = ConvertTo-PluginList ($remotePluginsText | ConvertFrom-Json)
+        $pluginDiffs = Get-PluginDifferences $remotePlugins (Get-LocalPlugins $claudeDir) $config
+        $pluginAsk  = @($pluginDiffs | Where-Object { $_.Kind -eq 'ask' })
+        $pluginPush = @($pluginDiffs | Where-Object { $_.Kind -eq 'push' })
+        if ($pluginDiffs.Count -eq 0) {
+            Write-Host "Plugins: match the shared list"
+        } else {
+            if ($pluginAsk.Count -gt 0) { Write-Host "Plugins: $($pluginAsk.Count) difference(s) to review -> run .\claude-sync-pull.ps1" }
+            if ($pluginPush.Count -gt 0) { Write-Host "Plugins: $($pluginPush.Count) local change(s) -> run .\claude-sync-push.ps1" }
+            if ($Verbose) {
+                foreach ($d in $pluginDiffs) {
+                    Write-Host "  [plugin] $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
+                }
+            }
+        }
+    } catch {
+        Write-Host "Plugins: could not determine (error: $_)"
+    }
+} else {
+    Write-Host "Plugins: no shared plugin list yet -> run .\claude-sync-push.ps1 to create one"
+}
+
 # CONFLICT SUMMARY
 
 $hasConflicts = $false

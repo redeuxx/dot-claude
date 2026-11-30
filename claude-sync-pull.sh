@@ -56,6 +56,7 @@ remote_head="${remote_head// /}"
 
 if [[ "$remote_head" == "$last_sync" && "$force" == false ]]; then
     echo "Already up to date."
+    sync_plugins_after_pull "$claude_dir" "$sync_dir"
     exit 0
 fi
 
@@ -135,5 +136,9 @@ now=$(date '+%Y-%m-%dT%H:%M:%S%z')
 config=$(jq --arg commit "$remote_head" --arg time "$now" \
     '.lastSyncCommit = $commit | .lastSyncTime = $time' <<< "$config")
 save_sync_config "$config"
+
+# PLUGINS
+
+sync_plugins_after_pull "$claude_dir" "$sync_dir"
 
 echo "Pull complete."

@@ -521,3 +521,417 @@ function Show-ScriptUpdateNotice {
         foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
     }
 }
+
+# PLUGIN SYNC
+# The shared plugin list is <syncDir>\plugins.json:
+#   {"plugins": {"name@marketplace": true|false}, "marketplaces": {"name": <source>}}
+# true = enabled, false = installed but disabled, missing = not installed.
+# Plugins are never copied as files; pull asks per plugin and applies each
+# answer with the `claude plugin` CLI. Per machine, config.json keeps:
+#   pluginBaseline - states last agreed with the remote, so a push only sends
+#                    what changed on this machine and a pull does not ask
+#                    about changes still waiting to be pushed
+#   pluginIgnore   - ids this machine never asks about or pushes ("Never")
+# Mirrors the bash version in _common.sh; keep the two in step.
+
+$script:PluginsFile = 'plugins.json'
+# Leading alphanumeric so an id or source can never be read as a CLI option.
+$script:PluginIdRe   = '^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$'
+$script:GithubRepoRe = '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
+$script:GitUrlRe     = '^(https://|git@)\S+$'
+
+# Plugin ids are case-sensitive, PowerShell hashtables are not by default.
+function New-OrdinalTable {
+    return , ([System.Collections.Hashtable]::new([StringComparer]::Ordinal))
+}
+
+function ConvertTo-OrdinalTable {
+    param([AllowNull()]$Object)
+    $table = New-OrdinalTable
+    if ($Object -is [PSCustomObject]) {
+        foreach ($p in $Object.PSObject.Properties) { $table[$p.Name] = $p.Value }
+    }
+    return , $table
+}
+
+function Read-JsonFile {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $raw = [IO.File]::ReadAllText($Path)
+    if ($raw.Trim() -eq '') { return $null }
+    return $raw | ConvertFrom-Json
+}
+
+# PowerShell's -eq coerces the right side to the left side's type, so
+# $false -eq $null is true. Plugin states need exact true / false / null.
+function Test-PluginStateEqual {
+    param([AllowNull()]$A, [AllowNull()]$B)
+    if ($null -eq $A -or $null -eq $B) { return ($null -eq $A -and $null -eq $B) }
+    return ($A -is [bool] -and $B -is [bool] -and $A -eq $B)
+}
+
+function Get-SortedIds {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Tables)
+    $set = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($t in $Tables) { foreach ($k in $t.Keys) { [void]$set.Add($k) } }
+    return , @($set)
+}
+
+# This machine's user-scope plugins as id -> $true (enabled) / $false (disabled).
+function Get-LocalPlugins {
+    param([Parameter(Mandatory)][string]$ClaudeDir)
+    $inst = Read-JsonFile (Join-Path $ClaudeDir 'plugins\installed_plugins.json')
+    $set  = Read-JsonFile (Join-Path $ClaudeDir 'settings.json')
+    $enabled = if ($null -ne $set) { ConvertTo-OrdinalTable $set.enabledPlugins } else { New-OrdinalTable }
+    $result = New-OrdinalTable
+    if ($null -ne $inst -and $inst.plugins -is [PSCustomObject]) {
+        foreach ($p in $inst.plugins.PSObject.Properties) {
+            if (@($p.Value | Where-Object { $_.scope -eq 'user' }).Count -gt 0) {
+                $result[$p.Name] = ($enabled[$p.Name] -is [bool] -and $enabled[$p.Name])
+            }
+        }
+    }
+    return , $result
+}
+
+# This machine's known marketplaces as name -> source object.
+function Get-LocalMarketplaces {
+    param([Parameter(Mandatory)][string]$ClaudeDir)
+    $known = Read-JsonFile (Join-Path $ClaudeDir 'plugins\known_marketplaces.json')
+    $result = New-OrdinalTable
+    if ($known -is [PSCustomObject]) {
+        foreach ($p in $known.PSObject.Properties) {
+            if ($p.Value.source -is [PSCustomObject]) { $result[$p.Name] = $p.Value.source }
+        }
+    }
+    return , $result
+}
+
+# Keeps only well-formed entries of a parsed plugins.json.
+function ConvertTo-PluginList {
+    param([AllowNull()]$Object)
+    $plugins = New-OrdinalTable
+    $markets = New-OrdinalTable
+    if ($Object -is [PSCustomObject]) {
+        if ($Object.plugins -is [PSCustomObject]) {
+            foreach ($p in $Object.plugins.PSObject.Properties) {
+                if ($p.Name -cmatch $script:PluginIdRe -and $p.Value -is [bool]) { $plugins[$p.Name] = $p.Value }
+            }
+        }
+        if ($Object.marketplaces -is [PSCustomObject]) {
+            foreach ($p in $Object.marketplaces.PSObject.Properties) {
+                if ($p.Value -is [PSCustomObject]) { $markets[$p.Name] = $p.Value }
+            }
+        }
+    }
+    return @{ Plugins = $plugins; Marketplaces = $markets }
+}
+
+function Read-RepoPluginList {
+    param([Parameter(Mandatory)][string]$SyncDir)
+    return ConvertTo-PluginList (Read-JsonFile (Join-Path $SyncDir $script:PluginsFile))
+}
+
+# JSON with keys sorted (two levels into marketplace sources), so equal lists
+# serialize equally.
+function ConvertTo-PluginListJson {
+    param([Parameter(Mandatory)][hashtable]$List, [switch]$Compress)
+    $markets = [ordered]@{}
+    foreach ($k in (Get-SortedIds @(, $List.Marketplaces))) {
+        $src = [ordered]@{}
+        foreach ($p in ($List.Marketplaces[$k].PSObject.Properties | Sort-Object Name -CaseSensitive)) { $src[$p.Name] = $p.Value }
+        $markets[$k] = $src
+    }
+    $plugins = [ordered]@{}
+    foreach ($k in (Get-SortedIds @(, $List.Plugins))) { $plugins[$k] = $List.Plugins[$k] }
+    $json = [ordered]@{ marketplaces = $markets; plugins = $plugins } | ConvertTo-Json -Depth 10 -Compress:$Compress
+    return $json -replace "`r`n", "`n"
+}
+
+function Get-PluginBaseline {
+    param([Parameter(Mandatory)][PSCustomObject]$Config)
+    $base = New-OrdinalTable
+    $raw = ConvertTo-OrdinalTable $Config.pluginBaseline
+    foreach ($k in $raw.Keys) { if ($raw[$k] -is [bool]) { $base[$k] = $raw[$k] } }
+    return , $base
+}
+
+function Get-PluginIgnore {
+    param([Parameter(Mandatory)][PSCustomObject]$Config)
+    return , @($Config.pluginIgnore | Where-Object { $_ -is [string] })
+}
+
+# One entry per plugin whose state here differs from the remote list. Kind is
+# 'push' when only this machine changed it since the baseline (the next push
+# sends it), 'ask' otherwise. Ignored ids are skipped, and so is a plugin
+# disabled on the remote but not installed here, since it is off either way.
+# Without a baseline (first plugin sync on this machine) every difference is 'ask'.
+function Get-PluginDifferences {
+    param(
+        [Parameter(Mandatory)][hashtable]$Remote,
+        [Parameter(Mandatory)][hashtable]$LocalPlugins,
+        [Parameter(Mandatory)][PSCustomObject]$Config
+    )
+    $ignore  = Get-PluginIgnore $Config
+    $hasBase = $Config.PSObject.Properties.Name -contains 'pluginBaseline'
+    $base    = Get-PluginBaseline $Config
+    $diffs = [System.Collections.Generic.List[object]]::new()
+    foreach ($id in (Get-SortedIds @($Remote.Plugins, $LocalPlugins))) {
+        if ($id -cnotmatch $script:PluginIdRe -or $ignore -ccontains $id) { continue }
+        $rv = $Remote.Plugins[$id]
+        $lv = $LocalPlugins[$id]
+        if (Test-PluginStateEqual $rv $lv) { continue }
+        if ($rv -is [bool] -and -not $rv -and $null -eq $lv) { continue }
+        $kind = if ($hasBase -and (Test-PluginStateEqual $rv $base[$id])) { 'push' } else { 'ask' }
+        $diffs.Add([PSCustomObject]@{ Kind = $kind; Id = $id; Remote = $rv; Local = $lv })
+    }
+    return , $diffs.ToArray()
+}
+
+# The plugin list a push writes: the remote list with this machine's changes
+# since the baseline applied, plus the marketplaces those plugins need.
+function Build-PushedPluginList {
+    param(
+        [Parameter(Mandatory)][hashtable]$Remote,
+        [Parameter(Mandatory)][hashtable]$LocalPlugins,
+        [Parameter(Mandatory)][hashtable]$LocalMarketplaces,
+        [Parameter(Mandatory)][PSCustomObject]$Config
+    )
+    $base   = Get-PluginBaseline $Config
+    $ignore = Get-PluginIgnore $Config
+    $plugins = New-OrdinalTable
+    foreach ($k in $Remote.Plugins.Keys) { $plugins[$k] = $Remote.Plugins[$k] }
+    foreach ($id in (Get-SortedIds @($LocalPlugins, $base))) {
+        if ($id -cnotmatch $script:PluginIdRe -or $ignore -ccontains $id) { continue }
+        if (Test-PluginStateEqual $LocalPlugins[$id] $base[$id]) { continue }
+        if ($null -eq $LocalPlugins[$id]) { $plugins.Remove($id) } else { $plugins[$id] = $LocalPlugins[$id] }
+    }
+    $markets = New-OrdinalTable
+    foreach ($src in @($LocalMarketplaces, $Remote.Marketplaces)) {
+        foreach ($m in $src.Keys) {
+            $used = @($plugins.Keys | Where-Object { $_.EndsWith("@$m", [StringComparison]::Ordinal) }).Count -gt 0
+            if ($used) { $markets[$m] = $src[$m] }
+        }
+    }
+    return @{ Plugins = $plugins; Marketplaces = $markets }
+}
+
+function Set-ConfigProperty {
+    param([Parameter(Mandatory)][PSCustomObject]$Config, [Parameter(Mandatory)][string]$Name, [AllowNull()]$Value)
+    $Config | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+}
+
+# Updates pluginBaseline: an id where this machine now matches the remote
+# takes that state, the rest keep their old baseline.
+function Update-PluginBaseline {
+    param(
+        [Parameter(Mandatory)][PSCustomObject]$Config,
+        [Parameter(Mandatory)][hashtable]$Remote,
+        [Parameter(Mandatory)][hashtable]$LocalPlugins
+    )
+    $base   = Get-PluginBaseline $Config
+    $ignore = Get-PluginIgnore $Config
+    foreach ($id in (Get-SortedIds @($base, $LocalPlugins, $Remote.Plugins))) {
+        if ($ignore -ccontains $id) { $base.Remove($id); continue }
+        if (-not (Test-PluginStateEqual $LocalPlugins[$id] $Remote.Plugins[$id])) { continue }
+        if ($null -eq $LocalPlugins[$id]) { $base.Remove($id) } else { $base[$id] = $LocalPlugins[$id] }
+    }
+    Set-PluginBaseline $Config $base
+}
+
+function Set-PluginBaseline {
+    param([Parameter(Mandatory)][PSCustomObject]$Config, [Parameter(Mandatory)][hashtable]$Base)
+    $sorted = [ordered]@{}
+    foreach ($k in (Get-SortedIds @(, $Base))) { $sorted[$k] = $Base[$k] }
+    Set-ConfigProperty $Config 'pluginBaseline' ([PSCustomObject]$sorted)
+}
+
+# Push: writes plugins.json into SyncDir when the shared list changes.
+function Write-PluginList {
+    param(
+        [Parameter(Mandatory)][string]$ClaudeDir,
+        [Parameter(Mandatory)][string]$SyncDir,
+        [Parameter(Mandatory)][PSCustomObject]$Config
+    )
+    $path   = Join-Path $SyncDir $script:PluginsFile
+    $remote = Read-RepoPluginList $SyncDir
+    $new    = Build-PushedPluginList $remote (Get-LocalPlugins $ClaudeDir) (Get-LocalMarketplaces $ClaudeDir) $Config
+    if ((Test-Path -LiteralPath $path) -and
+        (ConvertTo-PluginListJson $new -Compress) -ceq (ConvertTo-PluginListJson $remote -Compress)) { return }
+    New-Item -ItemType Directory -Force -Path $SyncDir | Out-Null
+    [IO.File]::WriteAllText($path, (ConvertTo-PluginListJson $new) + "`n", [Text.UTF8Encoding]::new($false))
+    Write-Host "  Plugins  : shared plugin list updated"
+}
+
+# Push and pull: records the plugin states now agreed with the remote.
+function Save-PluginBaseline {
+    param([Parameter(Mandatory)][string]$ClaudeDir, [Parameter(Mandatory)][string]$SyncDir)
+    $config = Load-SyncConfig
+    Update-PluginBaseline $config (Read-RepoPluginList $SyncDir) (Get-LocalPlugins $ClaudeDir)
+    Save-SyncConfig $config
+}
+
+function Get-PluginStateLabel {
+    param([AllowNull()]$State)
+    if ($State -is [bool]) { if ($State) { return 'enabled' } else { return 'disabled' } }
+    return 'not installed'
+}
+
+# Runs `claude plugin ...` with empty stdin, so it can never hang on a prompt.
+# Returns $true on success.
+function Invoke-ClaudePlugin {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    # Windows PowerShell 5.1 turns native stderr into terminating errors under Stop
+    $ErrorActionPreference = 'Continue'
+    $null | & claude plugin @Arguments 2>&1 | ForEach-Object { "$_" } | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Adds the marketplace a plugin id needs, if this machine lacks it, after the
+# user confirms its source. Returns $false if it is unavailable.
+function Confirm-PluginMarketplace {
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][hashtable]$Remote,
+        [Parameter(Mandatory)][string]$ClaudeDir
+    )
+    $mk = $Id.Substring($Id.IndexOf('@') + 1)
+    if ((Get-LocalMarketplaces $ClaudeDir).ContainsKey($mk)) { return $true }
+    $src = $Remote.Marketplaces[$mk]
+    $arg = $null
+    if ($null -ne $src) {
+        if ($src.source -ceq 'github') { $arg = $src.repo }
+        elseif ($src.source -ceq 'git' -or $src.source -ceq 'url') { $arg = $src.url }
+    }
+    if (-not ($arg -is [string] -and ($arg -cmatch $script:GithubRepoRe -or $arg -cmatch $script:GitUrlRe))) {
+        Write-Host "  Marketplace '$mk' is not known here and the shared list has no usable source for it."
+        Write-Host "  Add it by hand with: claude plugin marketplace add <source>"
+        return $false
+    }
+    if (-not (Confirm-Prompt "  Add marketplace '$mk' from $arg? Its plugins can run code on this machine.")) { return $false }
+    return (Invoke-ClaudePlugin @('marketplace', 'add', $arg))
+}
+
+# Saves plugin state after a pull. Never: ids added to pluginIgnore. Push: ids
+# dropped from the baseline so the next push sends this machine's state.
+# Hold: asked ids that were skipped or applied; each records this machine's
+# current state, so a push leaves the shared entry alone and, if they still
+# differ, the next pull asks again.
+function Save-PullPluginState {
+    param(
+        [Parameter(Mandatory)][string]$ClaudeDir,
+        [Parameter(Mandatory)][hashtable]$Remote,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Hold,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Never,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Push
+    )
+    $localPlugins = Get-LocalPlugins $ClaudeDir
+    $config = Load-SyncConfig
+    $ignore = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($id in @(Get-PluginIgnore $config) + $Never) { [void]$ignore.Add($id) }
+    Set-ConfigProperty $config 'pluginIgnore' @($ignore)
+    Update-PluginBaseline $config $Remote $localPlugins
+    $base = Get-PluginBaseline $config
+    foreach ($id in $Hold) {
+        if ($null -eq $localPlugins[$id]) { $base.Remove($id) } else { $base[$id] = $localPlugins[$id] }
+    }
+    foreach ($id in $Push) { $base.Remove($id) }
+    Set-PluginBaseline $config $base
+    Save-SyncConfig $config
+}
+
+# Pull: asks about each plugin that differs from the shared list and applies
+# the answers. Prints the differences instead when there is no console input.
+function Sync-PluginsAfterPull {
+    param([Parameter(Mandatory)][string]$ClaudeDir, [Parameter(Mandatory)][string]$SyncDir)
+    if (-not (Test-Path -LiteralPath (Join-Path $SyncDir $script:PluginsFile))) { return }
+    $config = Load-SyncConfig
+    $remote = Read-RepoPluginList $SyncDir
+    $diffs  = Get-PluginDifferences $remote (Get-LocalPlugins $ClaudeDir) $config
+    $pending = @($diffs | Where-Object { $_.Kind -eq 'push' })
+    $ask     = @($diffs | Where-Object { $_.Kind -eq 'ask' })
+
+    if ($pending.Count -gt 0) {
+        Write-Host "Plugin changes on this machine, sent on next push:"
+        foreach ($d in $pending) {
+            Write-Host "  $($d.Id): $(Get-PluginStateLabel $d.Local) here, $(Get-PluginStateLabel $d.Remote) in shared list"
+        }
+    }
+    if ($ask.Count -eq 0) {
+        Save-PluginBaseline $ClaudeDir $SyncDir
+        return
+    }
+
+    Write-Host ""
+    Write-Host "Plugins differ between this machine and the shared list:"
+    foreach ($d in $ask) {
+        Write-Host "  $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
+    }
+    $askIds = [string[]]@($ask | ForEach-Object { $_.Id })
+    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) {
+        Write-Host "No console input, so no plugin changes were made. Run the pull in a terminal to choose."
+        Save-PullPluginState $ClaudeDir $remote $askIds @() @()
+        return
+    }
+    if (-not (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Host "claude CLI not found on PATH, so no plugin changes were made."
+        Save-PullPluginState $ClaudeDir $remote $askIds @() @()
+        return
+    }
+
+    $hold  = [System.Collections.Generic.List[string]]::new()
+    $never = [System.Collections.Generic.List[string]]::new()
+    $push  = [System.Collections.Generic.List[string]]::new()
+    $auto  = @{}
+    for ($i = 0; $i -lt $ask.Count; $i++) {
+        $d = $ask[$i]
+        $cat = "$(Get-PluginStateLabel $d.Remote)/$(Get-PluginStateLabel $d.Local)"
+        $choices = switch ($cat) {
+            'enabled/not installed' { '[I]nstall / [S]kip / [N]ever on this machine' }
+            'enabled/disabled'      { '[E]nable / [S]kip / [N]ever on this machine' }
+            'disabled/enabled'      { '[D]isable / [S]kip / [N]ever on this machine' }
+            'not installed/enabled' { '[U]ninstall / [D]isable / [P]ush back to shared list / [S]kip / [N]ever (local-only)' }
+            'not installed/disabled' { '[U]ninstall / [P]ush back to shared list / [S]kip / [N]ever (local-only)' }
+            default { $null }
+        }
+        if ($null -eq $choices) { continue }
+        $answer = $auto[$cat]
+        if (-not $answer) {
+            Write-Host ""
+            Write-Host "$($d.Id) (shared: $(Get-PluginStateLabel $d.Remote), here: $(Get-PluginStateLabel $d.Local))"
+            while ($true) {
+                $answer = (Read-Host "  $choices")
+                $answer = if ($answer.Length -gt 0) { $answer.Substring(0, 1).ToUpperInvariant() } else { '' }
+                if ($answer -ne '' -and $choices.Contains("[$answer]")) { break }
+                Write-Host "  Please enter one of the bracketed letters."
+            }
+            $remaining = 0
+            for ($j = $i + 1; $j -lt $ask.Count; $j++) {
+                if ("$(Get-PluginStateLabel $ask[$j].Remote)/$(Get-PluginStateLabel $ask[$j].Local)" -eq $cat) { $remaining++ }
+            }
+            if ($remaining -gt 0 -and (Confirm-Prompt "  Use the same answer for the $remaining other plugin(s) like this?")) {
+                $auto[$cat] = $answer
+            }
+        }
+        $id = $d.Id
+        switch ($answer) {
+            'I' {
+                $ok = (Confirm-PluginMarketplace $id $remote $ClaudeDir) -and
+                      (Invoke-ClaudePlugin @('install', '--scope', 'user', $id))
+                if (-not $ok) { Write-Host "  Install of $id failed or was skipped." }
+            }
+            'E' { if (-not (Invoke-ClaudePlugin @('enable', '--scope', 'user', $id))) { Write-Host "  Enable of $id failed." } }
+            'D' { if (-not (Invoke-ClaudePlugin @('disable', '--scope', 'user', $id))) { Write-Host "  Disable of $id failed." } }
+            'U' { if (-not (Invoke-ClaudePlugin @('uninstall', '--scope', 'user', '--keep-data', $id))) { Write-Host "  Uninstall of $id failed." } }
+            'P' { $push.Add($id) }
+            'N' { $never.Add($id) }
+        }
+        if ($answer -ne 'P' -and $answer -ne 'N') { $hold.Add($id) }
+    }
+
+    Save-PullPluginState $ClaudeDir $remote $hold.ToArray() $never.ToArray() $push.ToArray()
+    if ($push.Count -gt 0) {
+        Write-Host "Run claude-sync-push.ps1 to send kept plugins back to the shared list."
+    }
+    Write-Host "Plugin changes take effect in new Claude Code sessions."
+}

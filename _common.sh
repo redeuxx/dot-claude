@@ -570,3 +570,283 @@ show_script_update_notice() {
     fi
     return 0
 }
+
+# PLUGIN SYNC
+# The shared plugin list is <sync_dir>/plugins.json:
+#   {"plugins": {"name@marketplace": true|false}, "marketplaces": {"name": <source>}}
+# true = enabled, false = installed but disabled, missing = not installed.
+# Plugins are never copied as files; pull asks per plugin and applies each
+# answer with the `claude plugin` CLI. Per machine, config.json keeps:
+#   pluginBaseline - states last agreed with the remote, so a push only sends
+#                    what changed on this machine and a pull does not ask
+#                    about changes still waiting to be pushed
+#   pluginIgnore   - ids this machine never asks about or pushes ("Never")
+
+PLUGINS_FILE='plugins.json'
+# Leading alphanumeric so an id or source can never be read as a CLI option.
+PLUGIN_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$'
+GITHUB_REPO_RE='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
+GIT_URL_RE='^(https://|git@)[^[:space:]]+$'
+
+_read_json_or_empty() {
+    if [[ -f "$1" ]]; then cat "$1"; else echo '{}'; fi
+}
+
+# Prints this machine's user-scope plugins as {"id": true|false}.
+get_local_plugins() {
+    local claude_dir="$1"
+    jq -n -S \
+        --argjson inst "$(_read_json_or_empty "$claude_dir/plugins/installed_plugins.json")" \
+        --argjson set "$(_read_json_or_empty "$claude_dir/settings.json")" '
+        ($inst.plugins // {}) | with_entries(
+            select(any(.value[]?; .scope == "user"))
+            | .value = ($set.enabledPlugins[.key] == true))'
+}
+
+# Prints this machine's known marketplaces as {"name": <source>}.
+get_local_marketplaces() {
+    local claude_dir="$1"
+    jq -S 'map_values(.source) | with_entries(select(.value | type == "object"))' \
+        <<< "$(_read_json_or_empty "$claude_dir/plugins/known_marketplaces.json")"
+}
+
+# Reads plugins.json text on stdin, prints it keeping only well-formed entries.
+normalize_plugin_list() {
+    jq -S --arg re "$PLUGIN_ID_RE" '{
+        plugins: ((.plugins // {}) | with_entries(select((.key | test($re)) and (.value | type == "boolean")))),
+        marketplaces: ((.marketplaces // {}) | with_entries(select(.value | type == "object")))
+    }'
+}
+
+read_repo_plugin_list() {
+    _read_json_or_empty "$1/$PLUGINS_FILE" | normalize_plugin_list
+}
+
+# Prints "kind<TAB>id<TAB>remote<TAB>local" for each plugin whose state here
+# differs from the remote list (states: true, false, null). kind is "push" when
+# only this machine changed it since the baseline (the next push sends it),
+# "ask" otherwise. Ignored ids are skipped, and so is a plugin disabled on the
+# remote but not installed here, since it is off either way. Without a
+# baseline (first plugin sync on this machine) every difference is "ask".
+get_plugin_differences() {
+    local remote="$1" local_plugins="$2" config="$3"
+    jq -nr --arg re "$PLUGIN_ID_RE" --argjson remote "$remote" \
+        --argjson local "$local_plugins" --argjson cfg "$config" '
+        ($cfg.pluginIgnore // []) as $ign | ($cfg | has("pluginBaseline")) as $hasBase
+        | ($cfg.pluginBaseline // {}) as $base | $remote.plugins as $rp
+        | ($rp + $local) | keys[] | select(test($re) and (IN($ign[]) | not))
+        | [., $rp[.], $local[.], $base[.]] | select(.[1] != .[2] and .[1:3] != [false, null])
+        | [(if $hasBase and .[1] == .[3] then "push" else "ask" end)] + .[0:3]
+        | map(tostring) | join("\t")'
+}
+
+# Prints the plugins.json a push writes: the remote list with this machine's
+# changes since the baseline applied, plus the marketplaces those plugins need.
+build_pushed_plugin_list() {
+    local remote="$1" local_plugins="$2" marketplaces="$3" config="$4"
+    jq -n -S --arg re "$PLUGIN_ID_RE" --argjson remote "$remote" \
+        --argjson local "$local_plugins" --argjson mk "$marketplaces" --argjson cfg "$config" '
+        ($cfg.pluginBaseline // {}) as $base | ($cfg.pluginIgnore // []) as $ign
+        | reduce (($local + $base) | keys[] | select(test($re) and (IN($ign[]) | not))) as $id
+            ($remote.plugins;
+             if $local[$id] == $base[$id] then .
+             elif $local[$id] == null then del(.[$id])
+             else .[$id] = $local[$id] end)
+        | . as $p
+        | {plugins: $p,
+           marketplaces: (($mk + $remote.marketplaces)
+               | with_entries(select(.key as $m | $p | keys | any(endswith("@" + $m)))))}'
+}
+
+# Prints config with pluginBaseline updated: an id where this machine now
+# matches the remote takes that state, the rest keep their old baseline.
+update_plugin_baseline() {
+    local config="$1" remote="$2" local_plugins="$3"
+    jq --argjson remote "$remote" --argjson local "$local_plugins" '
+        (.pluginBaseline // {}) as $base | (.pluginIgnore // []) as $ign
+        | .pluginBaseline = reduce (($base + $local + $remote.plugins) | keys[]) as $id
+            ($base;
+             if ($id | IN($ign[])) then del(.[$id])
+             elif $local[$id] != $remote.plugins[$id] then .
+             elif $local[$id] == null then del(.[$id])
+             else .[$id] = $local[$id] end)' <<< "$config"
+}
+
+# Push: writes plugins.json into sync_dir when the shared list changes.
+write_plugin_list() {
+    local claude_dir="$1" sync_dir="$2" config="$3" remote new
+    remote=$(read_repo_plugin_list "$sync_dir")
+    new=$(build_pushed_plugin_list "$remote" "$(get_local_plugins "$claude_dir")" \
+        "$(get_local_marketplaces "$claude_dir")" "$config")
+    [[ "$new" == "$remote" && -f "$sync_dir/$PLUGINS_FILE" ]] && return 0
+    mkdir -p "$sync_dir"
+    printf '%s\n' "$new" > "$sync_dir/$PLUGINS_FILE"
+    echo "  Plugins  : shared plugin list updated"
+}
+
+# Push and pull: records the plugin states now agreed with the remote.
+save_plugin_baseline() {
+    local claude_dir="$1" sync_dir="$2" config
+    config=$(load_sync_config)
+    save_sync_config "$(update_plugin_baseline "$config" "$(read_repo_plugin_list "$sync_dir")" \
+        "$(get_local_plugins "$claude_dir")")"
+}
+
+_plugin_state_label() {
+    case "$1" in
+        true) echo enabled ;;
+        false) echo disabled ;;
+        *) echo "not installed" ;;
+    esac
+}
+
+# Runs `claude plugin ...` with no stdin, so it can never hang on a prompt.
+_claude_plugin() {
+    claude plugin "$@" </dev/null
+}
+
+# Adds the marketplace a plugin id needs, if this machine lacks it, after the
+# user confirms its source. Returns 1 if it is unavailable.
+_ensure_marketplace() {
+    local id="$1" remote="$2" claude_dir="$3" mk arg
+    mk="${id#*@}"
+    jq -e --arg m "$mk" 'has($m)' <<< "$(get_local_marketplaces "$claude_dir")" >/dev/null && return 0
+    arg=$(jq -r --arg m "$mk" '.marketplaces[$m] // {}
+        | if .source == "github" then .repo
+          elif .source == "git" or .source == "url" then .url
+          else null end // empty' <<< "$remote")
+    if ! [[ "$arg" =~ $GITHUB_REPO_RE || "$arg" =~ $GIT_URL_RE ]]; then
+        echo "  Marketplace '$mk' is not known here and the shared list has no usable source for it."
+        echo "  Add it by hand with: claude plugin marketplace add <source>"
+        return 1
+    fi
+    confirm_prompt "  Add marketplace '$mk' from $arg? Its plugins can run code on this machine." || return 1
+    _claude_plugin marketplace add "$arg"
+}
+
+# Pull: asks about each plugin that differs from the shared list and applies
+# the answers. Prints the differences instead when there is no terminal.
+sync_plugins_after_pull() {
+    local claude_dir="$1" sync_dir="$2"
+    [[ -f "$sync_dir/$PLUGINS_FILE" ]] || return 0
+    local config remote local_plugins line id rv lv
+    config=$(load_sync_config)
+    remote=$(read_repo_plugin_list "$sync_dir")
+    local_plugins=$(get_local_plugins "$claude_dir")
+
+    local -a ask=() pending=()
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        if [[ "$line" == push$'\t'* ]]; then
+            pending+=("${line#*$'\t'}")
+        else
+            ask+=("${line#*$'\t'}")
+        fi
+    done < <(get_plugin_differences "$remote" "$local_plugins" "$config")
+
+    if [[ ${#pending[@]} -gt 0 ]]; then
+        echo "Plugin changes on this machine, sent on next push:"
+        for line in "${pending[@]}"; do
+            IFS=$'\t' read -r id rv lv <<< "$line"
+            echo "  $id: $(_plugin_state_label "$lv") here, $(_plugin_state_label "$rv") in shared list"
+        done
+    fi
+    if [[ ${#ask[@]} -eq 0 ]]; then
+        save_plugin_baseline "$claude_dir" "$sync_dir"
+        return 0
+    fi
+
+    echo ""
+    echo "Plugins differ between this machine and the shared list:"
+    for line in "${ask[@]}"; do
+        IFS=$'\t' read -r id rv lv <<< "$line"
+        echo "  $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
+    done
+    local -a ask_ids=()
+    for line in "${ask[@]}"; do ask_ids+=("${line%%$'\t'*}"); done
+    if ! { : </dev/tty; } 2>/dev/null; then
+        echo "No terminal, so no plugin changes were made. Run the pull in a terminal to choose."
+        _save_pull_plugin_state "$claude_dir" "$remote" "$(_json_array "${ask_ids[@]}")" '[]' '[]'
+        return 0
+    fi
+    if ! command -v claude &>/dev/null; then
+        echo "claude CLI not found on PATH, so no plugin changes were made."
+        _save_pull_plugin_state "$claude_dir" "$remote" "$(_json_array "${ask_ids[@]}")" '[]' '[]'
+        return 0
+    fi
+
+    local -a push_ids=() never_ids=() hold_ids=()
+    local i j n=${#ask[@]} cat choices answer auto_var remaining rv2 lv2
+    for ((i = 0; i < n; i++)); do
+        IFS=$'\t' read -r id rv lv <<< "${ask[$i]}"
+        cat="${rv}_${lv}"
+        case "$cat" in
+            true_null)  choices='[I]nstall / [S]kip / [N]ever on this machine' ;;
+            true_false) choices='[E]nable / [S]kip / [N]ever on this machine' ;;
+            false_true) choices='[D]isable / [S]kip / [N]ever on this machine' ;;
+            null_true)  choices='[U]ninstall / [D]isable / [P]ush back to shared list / [S]kip / [N]ever (local-only)' ;;
+            null_false) choices='[U]ninstall / [P]ush back to shared list / [S]kip / [N]ever (local-only)' ;;
+            *) continue ;;
+        esac
+        # Indirect variable instead of an associative array: macOS ships bash 3.2
+        auto_var="_cs_auto_$cat"
+        answer="${!auto_var:-}"
+        if [[ -z "$answer" ]]; then
+            echo ""
+            echo "$id (shared: $(_plugin_state_label "$rv"), here: $(_plugin_state_label "$lv"))"
+            while true; do
+                read -r -p "  $choices: " answer </dev/tty
+                answer=$(printf '%s' "${answer:0:1}" | tr '[:lower:]' '[:upper:]')
+                [[ -n "$answer" && "$choices" == *"[$answer]"* ]] && break
+                echo "  Please enter one of the bracketed letters."
+            done
+            remaining=0
+            for ((j = i + 1; j < n; j++)); do
+                IFS=$'\t' read -r _ rv2 lv2 <<< "${ask[$j]}"
+                [[ "${rv2}_${lv2}" == "$cat" ]] && remaining=$((remaining + 1))
+            done
+            if (( remaining > 0 )) && confirm_prompt "  Use the same answer for the $remaining other plugin(s) like this?"; then
+                printf -v "$auto_var" '%s' "$answer"
+            fi
+        fi
+        case "$answer" in
+            I) { _ensure_marketplace "$id" "$remote" "$claude_dir" && _claude_plugin install --scope user "$id"; } || echo "  Install of $id failed or was skipped." ;;
+            E) _claude_plugin enable --scope user "$id" || echo "  Enable of $id failed." ;;
+            D) _claude_plugin disable --scope user "$id" || echo "  Disable of $id failed." ;;
+            U) _claude_plugin uninstall --scope user --keep-data "$id" || echo "  Uninstall of $id failed." ;;
+            P) push_ids+=("$id") ;;
+            N) never_ids+=("$id") ;;
+        esac
+        [[ "$answer" == P || "$answer" == N ]] || hold_ids+=("$id")
+    done
+
+    _save_pull_plugin_state "$claude_dir" "$remote" "$(_json_array "${hold_ids[@]+"${hold_ids[@]}"}")" \
+        "$(_json_array "${never_ids[@]+"${never_ids[@]}"}")" "$(_json_array "${push_ids[@]+"${push_ids[@]}"}")"
+    if [[ ${#push_ids[@]} -gt 0 ]]; then
+        echo "Run claude-sync-push.sh to send kept plugins back to the shared list."
+    fi
+    echo "Plugin changes take effect in new Claude Code sessions."
+    return 0
+}
+
+_json_array() {
+    jq -n '$ARGS.positional' --args "$@"
+}
+
+# Saves plugin state after a pull. never: ids added to pluginIgnore. push: ids
+# dropped from the baseline so the next push sends this machine's state. hold:
+# asked ids that were skipped or applied; each records this machine's current
+# state, so a push leaves the shared entry alone and, if they still differ,
+# the next pull asks again.
+_save_pull_plugin_state() {
+    local claude_dir="$1" remote="$2" hold="$3" never="$4" push="$5" config local_plugins
+    local_plugins=$(get_local_plugins "$claude_dir")
+    config=$(load_sync_config)
+    config=$(jq --argjson never "$never" '.pluginIgnore = ((.pluginIgnore // []) + $never | unique)' <<< "$config")
+    config=$(update_plugin_baseline "$config" "$remote" "$local_plugins")
+    config=$(jq --argjson hold "$hold" --argjson push "$push" --argjson local "$local_plugins" '
+        .pluginBaseline |= (
+            reduce $hold[] as $id (.; if $local[$id] == null then del(.[$id]) else .[$id] = $local[$id] end)
+            | del(.[$push[]]))' <<< "$config")
+    save_sync_config "$config"
+}

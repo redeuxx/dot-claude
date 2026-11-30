@@ -70,12 +70,14 @@ if ($copied.Count -gt 0 -or $deleted.Count -gt 0) {
     Write-Host "  Staged   : $($copied.Count) file(s)"
     Write-Host "  Removed  : $($deleted.Count) stale file(s)"
 }
+Write-PluginList $claudeDir $syncDir $config
 
 # CHECK FOR ACTUAL GIT CHANGES
 
 $status = Invoke-Git $repoDir @('status', '--porcelain')
 if ($status -eq '') {
     Write-Host "Nothing to commit - local .claude already matches the repo."
+    Save-PluginBaseline $claudeDir $syncDir
     exit 0
 }
 
@@ -111,5 +113,6 @@ try {
 $config.lastSyncCommit = Get-RepoCurrentCommit $repoDir
 $config.lastSyncTime   = (Get-Date -Format 'o')
 Save-SyncConfig $config
+Save-PluginBaseline $claudeDir $syncDir
 
 Write-Host "Push complete."

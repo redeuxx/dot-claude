@@ -82,12 +82,14 @@ if [[ ${#copied[@]} -gt 0 || ${#deleted[@]} -gt 0 ]]; then
     echo "  Staged   : ${#copied[@]} file(s)"
     echo "  Removed  : ${#deleted[@]} stale file(s)"
 fi
+write_plugin_list "$claude_dir" "$sync_dir" "$config"
 
 # CHECK FOR ACTUAL GIT CHANGES
 
 status=$(invoke_git "$repo_dir" status --porcelain)
 if [[ -z "$status" ]]; then
     echo "Nothing to commit - local .claude already matches the repo."
+    save_plugin_baseline "$claude_dir" "$sync_dir"
     exit 0
 fi
 
@@ -119,5 +121,6 @@ now=$(date '+%Y-%m-%dT%H:%M:%S%z')
 config=$(jq --arg commit "$new_commit" --arg time "$now" \
     '.lastSyncCommit = $commit | .lastSyncTime = $time' <<< "$config")
 save_sync_config "$config"
+save_plugin_baseline "$claude_dir" "$sync_dir"
 
 echo "Push complete."
