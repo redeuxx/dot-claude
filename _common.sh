@@ -23,14 +23,13 @@ save_sync_config() {
     local config="$1"
     local path
     path="$(get_sync_config_path)"
-    # Never replace the config with something that is not a JSON object
-    if ! jq -e 'type == "object"' <<< "$config" >/dev/null 2>&1; then
+    # Never replace the config with anything but a single JSON object
+    if ! jq -se 'length == 1 and (.[0] | type == "object")' <<< "$config" >/dev/null 2>&1; then
         echo "Error: refusing to write an invalid sync config to $path" >&2
         return 1
     fi
     mkdir -p "$(dirname "$path")"
-    printf '%s\n' "$config" > "$path.tmp"
-    mv -f "$path.tmp" "$path"
+    printf '%s\n' "$config" > "$path"
 }
 
 # PATH RESOLUTION
@@ -604,16 +603,19 @@ PLUGINS_FILE='plugins.json'
 # \A and \z: jq's regex engine treats ^ and $ as line anchors.
 PLUGIN_ID_RE='\A[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\z'
 GITHUB_REPO_RE='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
-# [[:graph:]] has no spaces or control characters, so a source shown in the
-# confirm prompt cannot carry terminal escape sequences.
-GIT_URL_RE='^(https://|git@)[[:graph:]]+$'
+# Printable ASCII only (matched under LC_ALL=C), so a source shown in the
+# confirm prompt cannot carry escape sequences or invisible Unicode.
+GIT_URL_RE='^(https://|git@)[!-~]+$'
 
-# Shared jq helpers. obj: anything that is not an object becomes {}.
+# Shared jq helpers. one: input read with -s must be exactly one JSON value
+# (several concatenated documents are an error, not a list).
+# obj: anything that is not an object becomes {}.
 # ignored: the pluginIgnore list. baseline: pluginBaseline, or on a machine
 # that has none yet, its local state for ids already in the shared list, so a
 # first push adds what is new without overwriting other machines' entries.
 # off: a pair that needs no action because the plugin is off on both sides.
 PLUGIN_JQ_DEFS='
+def one: if length == 1 then .[0] else error("expected one JSON value") end;
 def obj: if type == "object" then . else {} end;
 def ignored($cfg): $cfg.pluginIgnore | if type == "array" then map(select(type == "string")) else [] end;
 def baseline($cfg; $local; $remote):
@@ -644,13 +646,13 @@ get_local_plugins() {
 # Prints this machine's known marketplaces as {"name": <source>}.
 get_local_marketplaces() {
     local claude_dir="$1"
-    jq -S "$PLUGIN_JQ_DEFS"'obj | map_values(obj | .source) | with_entries(select(.value | type == "object"))' \
+    jq -s -S "$PLUGIN_JQ_DEFS"'one | obj | map_values(obj | .source) | with_entries(select(.value | type == "object"))' \
         <<< "$(_read_json_or_empty "$claude_dir/plugins/known_marketplaces.json")"
 }
 
 # Reads plugins.json text on stdin, prints it keeping only well-formed entries.
 normalize_plugin_list() {
-    jq -S --arg re "$PLUGIN_ID_RE" "$PLUGIN_JQ_DEFS"'obj | {
+    jq -s -S --arg re "$PLUGIN_ID_RE" "$PLUGIN_JQ_DEFS"'one | obj | {
         plugins: (.plugins | obj | with_entries(select((.key | test($re)) and (.value | type == "boolean")))),
         marketplaces: (.marketplaces | obj | with_entries(select(.value | type == "object")))
     }'
@@ -762,6 +764,8 @@ _claude_plugin() {
 # user confirms its source. Returns 1 if it is unavailable.
 _ensure_marketplace() {
     local id="$1" remote="$2" claude_dir="$3" mk arg
+    # Byte-wise regex ranges, whatever the user's locale
+    local LC_ALL=C
     mk="${id#*@}"
     jq -e --arg m "$mk" 'has($m)' <<< "$(get_local_marketplaces "$claude_dir" 2>/dev/null || echo '{}')" >/dev/null && return 0
     arg=$(jq -r --arg m "$mk" '.marketplaces[$m] // {}

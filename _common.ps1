@@ -565,8 +565,10 @@ function ConvertTo-OrdinalTable {
 function Read-JsonFile {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    $raw = [IO.File]::ReadAllText($Path)
-    if ($raw.Trim() -eq '') { return $null }
+    $raw = [IO.File]::ReadAllText($Path).Trim()
+    # Every file read here is a JSON object. Anything else (blank, or an array,
+    # which pwsh 7 would unwrap when it has one element) reads as $null.
+    if (-not $raw.StartsWith('{')) { return $null }
     return $raw | ConvertFrom-Json
 }
 
@@ -847,7 +849,12 @@ function Confirm-PluginMarketplace {
         [Parameter(Mandatory)][string]$ClaudeDir
     )
     $mk = $Id.Substring($Id.IndexOf('@') + 1)
-    if ((Get-LocalMarketplaces $ClaudeDir).ContainsKey($mk)) { return $true }
+    try {
+        $known = Get-LocalMarketplaces $ClaudeDir
+    } catch {
+        $known = New-OrdinalTable
+    }
+    if ($known.ContainsKey($mk)) { return $true }
     $src = $Remote.Marketplaces[$mk]
     $arg = $null
     if ($null -ne $src) {
@@ -925,7 +932,7 @@ function Sync-PluginsAfterPull {
     }
     $askIds = [string[]]@($ask | ForEach-Object { $_.Id })
     # -NonInteractive (e.g. a scheduled task) keeps a console but Read-Host fails
-    $nonInteractive = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count -gt 0
+    $nonInteractive = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^(--?|/|[\u2013\u2014\u2015])noni' }).Count -gt 0
     if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive -or $nonInteractive) {
         Write-Host "No console input, so no plugin changes were made. Run the pull in a terminal to choose."
         Save-PullPluginState $ClaudeDir $remote $askIds @() @()

@@ -136,8 +136,8 @@ try {
 } catch {}
 if ($null -ne $remotePluginsText) {
     try {
-        # A blank shared list reads as empty, as in Read-JsonFile
-        $parsed = if ($remotePluginsText.Trim() -eq '') { $null } else { $remotePluginsText | ConvertFrom-Json }
+        # Anything but a JSON object reads as an empty list, as in Read-JsonFile
+        $parsed = if ($remotePluginsText.Trim().StartsWith('{')) { $remotePluginsText | ConvertFrom-Json } else { $null }
         $remotePlugins = ConvertTo-PluginList $parsed
         $pluginDiffs = Get-PluginDifferences $remotePlugins (Get-LocalPlugins $claudeDir) $config
         $pluginAsk  = @($pluginDiffs | Where-Object { $_.Kind -eq 'ask' })
