@@ -191,12 +191,20 @@ if [[ "$has_conflicts" == true ]]; then
     echo "  [1] Pull from remote (overwrites your local changes)"
     echo "  [2] Push to remote   (overwrites remote with your local changes)"
     echo "  [3] Do nothing (default)"
-    read -r -p "Choice [3]: " choice
-    case "${choice:-3}" in
-        1) bash "$script_dir/claude-sync-pull.sh" ;;
-        2) bash "$script_dir/claude-sync-push.sh" ;;
-        *) echo "No action taken." ;;
-    esac
+    echo "  [D] Diff the conflicting files (- remote, + local)"
+    while true; do
+        read -r -p "Choice [3]: " choice
+        case "${choice:-3}" in
+            [Dd])
+                for f in "${conflicts[@]}"; do show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$f"; done
+                echo ""
+                continue ;;
+            1) bash "$script_dir/claude-sync-pull.sh" ;;
+            2) bash "$script_dir/claude-sync-push.sh" ;;
+            *) echo "No action taken." ;;
+        esac
+        break
+    done
 elif [[ ${#remote_changed[@]} -gt 0 && ${#local_changed[@]} -gt 0 ]]; then
     echo "Remote and local both have changes (no file conflicts)."
     echo "  [1] Pull from remote first, then push local changes"

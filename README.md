@@ -139,7 +139,7 @@ CONFLICT: The following files changed both locally and remotely:
 Which version wins? [L]ocal / [R]emote / [D]iff:
 ```
 
-Choosing **Diff** shows the remote (-) vs local (+) diff of a file (you pick the number when several conflict), then asks again.  
+Choosing **Diff** shows the remote (-) vs local (+) diff of a file (you pick the number when several conflict), then asks again. The `claude-sync` menu offers the same **[D]** option, showing every conflicting file before you pick pull or push.  
 Choosing **Local** aborts the pull and leaves your files untouched. Run push to upload your version.  
 Choosing **Remote** overwrites your local files with the repo version.
 

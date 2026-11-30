@@ -188,11 +188,20 @@ if ($hasConflicts) {
     Write-Host "  [1] Pull from remote (overwrites your local changes)"
     Write-Host "  [2] Push to remote   (overwrites remote with your local changes)"
     Write-Host "  [3] Do nothing (default)"
-    $choice = Read-Host "Choice [3]"
-    switch ($choice.Trim()) {
-        '1' { & "$PSScriptRoot\claude-sync-pull.ps1" }
-        '2' { & "$PSScriptRoot\claude-sync-push.ps1" }
-        default { Write-Host "No action taken." }
+    Write-Host "  [D] Diff the conflicting files (- remote, + local)"
+    while ($true) {
+        $choice = Read-Host "Choice [3]"
+        if ($choice.Trim() -match '^[Dd]$') {
+            foreach ($f in $conflicts) { Show-ConflictDiff $claudeDir $repoDir $syncDir $f }
+            Write-Host ""
+            continue
+        }
+        switch ($choice.Trim()) {
+            '1' { & "$PSScriptRoot\claude-sync-pull.ps1" }
+            '2' { & "$PSScriptRoot\claude-sync-push.ps1" }
+            default { Write-Host "No action taken." }
+        }
+        break
     }
 } elseif ($remoteChanged.Count -gt 0 -and $localChanged.Count -gt 0) {
     # Non-conflicting changes on both sides - pull first is the safe order
