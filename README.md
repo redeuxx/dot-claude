@@ -52,6 +52,22 @@ Re-running init on a machine that is already configured will prompt before overw
 
 ## Usage
 
+### Sync (default)
+
+```powershell
+# Windows
+.\claude-sync.ps1 [-Verbose]
+```
+
+```bash
+# Linux / macOS
+bash claude-sync.sh [--verbose|-v]
+```
+
+The everyday command. Reports whether there are local changes to push or remote changes to pull since the last sync, plus plugin differences, and highlights any conflicts. It then offers to pull, push or both (the default answer does nothing), so you rarely need to call pull or push directly.
+
+By default only counts are shown. Pass `-Verbose` / `--verbose` to list each changed file.
+
 ### Download settings from GitHub
 
 ```powershell
@@ -82,21 +98,6 @@ bash claude-sync-push.sh
 
 Copies the synced files from `~/.claude` into the local repo clone, removes any repo files that no longer exist locally, commits with a timestamp and machine name, and pushes to GitHub. If the remote is ahead of your last sync, you will be warned before proceeding.
 
-### Check what has changed
-
-```powershell
-# Windows
-.\claude-sync-status.ps1 [-Verbose]
-```
-
-```bash
-# Linux / macOS
-bash claude-sync-status.sh [--verbose|-v]
-```
-
-Read-only. Reports whether there are local changes to push or remote changes to pull since the last sync, and highlights any conflicts. Makes no changes.
-
-By default only counts are shown. Pass `-Verbose` / `--verbose` to list each changed file.
 
 ## File Layout
 
@@ -170,7 +171,7 @@ cloudflare@claude-plugins-official (shared: enabled, here: not installed)
 - A plugin that is off on both sides (disabled in the shared list and not installed here, or the other way round) is not asked about.
 - Changes you made here and have not pushed yet are listed, not asked about.
 
-Without a terminal (e.g. a scheduled pull), or without `claude` on PATH, pull lists the differences and changes nothing. `claude-sync-status` shows the plugin differences too. Changes take effect in new Claude Code sessions.
+Without a terminal (e.g. a scheduled pull), or without `claude` on PATH, pull lists the differences and changes nothing. `claude-sync` shows the plugin differences too. Changes take effect in new Claude Code sessions.
 
 The first push from any machine creates the shared list. Until one exists, pull leaves plugins alone. A machine's first push only adds plugins the shared list does not have yet; it never changes entries that are already there.
 
@@ -203,26 +204,16 @@ bash claude-sync-init.sh
 bash claude-sync-pull.sh
 ```
 
-**After making local changes:**
+**Day to day (before and after making changes):**
 
 ```powershell
 # Windows
-.\claude-sync-push.ps1
+.\claude-sync.ps1
 ```
 
 ```bash
 # Linux / macOS
-bash claude-sync-push.sh
+bash claude-sync.sh
 ```
 
-**Before making changes (to get latest from another machine):**
-
-```powershell
-# Windows
-.\claude-sync-pull.ps1
-```
-
-```bash
-# Linux / macOS
-bash claude-sync-pull.sh
-```
+It shows what changed on each side and offers to pull, push or both.

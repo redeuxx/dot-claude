@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# claude-sync-status.sh - Show what differs between local ~/.claude and the remote repo.
+# claude-sync.sh - The default command: show what differs between local ~/.claude
+# and the remote repo, then offer to pull or push.
 # Read-only: makes no changes to files or config.
 #
 # USAGE:
-#   bash claude-sync-status.sh [--verbose|-v]
+#   bash claude-sync.sh [--verbose|-v]
 #
 # OPTIONS:
 #   --verbose, -v  List each changed file instead of just the count.

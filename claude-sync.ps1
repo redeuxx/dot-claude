@@ -1,9 +1,10 @@
 # Requires -Version 5.1
-# claude-sync-status.ps1 - Show what differs between local ~/.claude and the remote repo.
+# claude-sync.ps1 - The default command: show what differs between local ~/.claude
+# and the remote repo, then offer to pull or push.
 # Read-only: makes no changes to files or config.
 #
 # USAGE:
-#   .\claude-sync-status.ps1 [-Verbose]
+#   .\claude-sync.ps1 [-Verbose]
 #
 # OPTIONS:
 #   -Verbose  List each changed file instead of just the count.
