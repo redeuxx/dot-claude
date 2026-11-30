@@ -110,7 +110,7 @@ The config is always local to each machine and is never uploaded. The `repo/` di
 
 ## What Gets Synced
 
-Only an allowlist of paths is synced. Everything else in `~/.claude` (plugins, sessions, `settings.json`, `.claude.json`, caches and other machine-specific state) is never pushed, pulled or deleted. Defaults:
+Only an allowlist of paths is synced. Everything else in `~/.claude` (plugin files, sessions, `settings.json`, `.claude.json`, caches and other machine-specific state) is never pushed, pulled or deleted. Which plugins you use syncs separately, see [Plugins](#plugins). Defaults:
 
 ```
 CLAUDE.md
@@ -160,7 +160,8 @@ cloudflare@claude-plugins-official (shared: enabled, here: not installed)
 | enabled | not installed | Install, Skip, Never |
 | enabled | disabled | Enable, Skip, Never |
 | disabled | enabled | Disable, Skip, Never |
-| not listed | installed | Uninstall, Disable, Push back to shared list, Skip, Never (local-only) |
+| not listed | enabled | Uninstall, Disable, Push back to shared list, Skip, Never (local-only) |
+| not listed | disabled | Uninstall, Push back to shared list, Skip, Never (local-only) |
 
 - **Skip** changes nothing and asks again next pull. A push leaves the shared entry alone.
 - **Never** stops asking about that plugin on this machine only, and this machine never pushes it. Never choices are kept in `pluginIgnore` in `~/.claude-sync/config.json`, which is not synced; remove an id there to be asked again.
