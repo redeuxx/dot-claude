@@ -86,6 +86,8 @@ function Test-IsSynced {
     )
     # Never touch git metadata, even if an include pattern would match it
     if ($RelPath -eq '.git' -or $RelPath.StartsWith('.git/')) { return $false }
+    # The shared plugin list lives next to the synced files but is not one
+    if ($RelPath -ceq $script:PluginsFile) { return $false }
     if (-not (Test-IsIncluded $RelPath $Filter.Includes)) { return $false }
     return -not (Test-IsExcluded $RelPath $Filter.Exclusions)
 }
@@ -532,13 +534,19 @@ function Show-ScriptUpdateNotice {
 #                    what changed on this machine and a pull does not ask
 #                    about changes still waiting to be pushed
 #   pluginIgnore   - ids this machine never asks about or pushes ("Never")
+# plugins.json comes from a shared repo, so it is untrusted: every id and
+# marketplace source is validated before it reaches the CLI or the terminal,
+# and a file of the wrong shape is read as an empty list.
 # Mirrors the bash version in _common.sh; keep the two in step.
 
 $script:PluginsFile = 'plugins.json'
 # Leading alphanumeric so an id or source can never be read as a CLI option.
-$script:PluginIdRe   = '^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$'
-$script:GithubRepoRe = '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
-$script:GitUrlRe     = '^(https://|git@)\S+$'
+# \z because .NET's $ also matches before a trailing newline. The URL allows
+# printable ASCII only, so a source shown in the confirm prompt cannot carry
+# terminal escape sequences.
+$script:PluginIdRe   = '^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\z'
+$script:GithubRepoRe = '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+\z'
+$script:GitUrlRe     = '^(https://|git@)[!-~]+\z'
 
 # Plugin ids are case-sensitive, PowerShell hashtables are not by default.
 function New-OrdinalTable {
@@ -658,13 +666,44 @@ function Get-PluginBaseline {
 
 function Get-PluginIgnore {
     param([Parameter(Mandatory)][PSCustomObject]$Config)
-    return , @($Config.pluginIgnore | Where-Object { $_ -is [string] })
+    if ($Config.pluginIgnore -isnot [array]) { return , @() }
+    return , @($Config.pluginIgnore | Where-Object { $_ -is [string] -and $_ -ne '' })
+}
+
+# pluginBaseline, or on a machine that has none yet, its local state for ids
+# already in the shared list, so a first push adds what is new without
+# overwriting other machines' entries.
+function Get-EffectiveBaseline {
+    param(
+        [Parameter(Mandatory)][PSCustomObject]$Config,
+        [Parameter(Mandatory)][hashtable]$LocalPlugins,
+        [Parameter(Mandatory)][hashtable]$Remote
+    )
+    if ($Config.PSObject.Properties.Name -contains 'pluginBaseline') { return , (Get-PluginBaseline $Config) }
+    $base = New-OrdinalTable
+    foreach ($k in $LocalPlugins.Keys) {
+        if ($Remote.Plugins.ContainsKey($k)) { $base[$k] = $LocalPlugins[$k] }
+    }
+    return , $base
+}
+
+# Reads the shared list and this machine's plugins. Warns and returns $null
+# when either is not valid JSON, so callers skip the plugin step instead of
+# aborting the sync or writing a broken list.
+function Get-PluginState {
+    param([Parameter(Mandatory)][string]$ClaudeDir, [Parameter(Mandatory)][string]$SyncDir)
+    try {
+        return @{ Remote = (Read-RepoPluginList $SyncDir); Local = (Get-LocalPlugins $ClaudeDir) }
+    } catch {
+        Write-Warning "Plugin sync skipped, $(Join-Path $SyncDir $script:PluginsFile) or this machine's plugin files could not be read: $_"
+        return $null
+    }
 }
 
 # One entry per plugin whose state here differs from the remote list. Kind is
 # 'push' when only this machine changed it since the baseline (the next push
-# sends it), 'ask' otherwise. Ignored ids are skipped, and so is a plugin
-# disabled on the remote but not installed here, since it is off either way.
+# sends it), 'ask' otherwise. Ignored ids are skipped, and so are plugins that
+# are off on both sides (disabled on one, not installed on the other).
 # Without a baseline (first plugin sync on this machine) every difference is 'ask'.
 function Get-PluginDifferences {
     param(
@@ -674,7 +713,7 @@ function Get-PluginDifferences {
     )
     $ignore  = Get-PluginIgnore $Config
     $hasBase = $Config.PSObject.Properties.Name -contains 'pluginBaseline'
-    $base    = Get-PluginBaseline $Config
+    $base    = Get-EffectiveBaseline $Config $LocalPlugins $Remote
     $diffs = [System.Collections.Generic.List[object]]::new()
     foreach ($id in (Get-SortedIds @($Remote.Plugins, $LocalPlugins))) {
         if ($id -cnotmatch $script:PluginIdRe -or $ignore -ccontains $id) { continue }
@@ -682,6 +721,7 @@ function Get-PluginDifferences {
         $lv = $LocalPlugins[$id]
         if (Test-PluginStateEqual $rv $lv) { continue }
         if ($rv -is [bool] -and -not $rv -and $null -eq $lv) { continue }
+        if ($lv -is [bool] -and -not $lv -and $null -eq $rv) { continue }
         $kind = if ($hasBase -and (Test-PluginStateEqual $rv $base[$id])) { 'push' } else { 'ask' }
         $diffs.Add([PSCustomObject]@{ Kind = $kind; Id = $id; Remote = $rv; Local = $lv })
     }
@@ -697,7 +737,7 @@ function Build-PushedPluginList {
         [Parameter(Mandatory)][hashtable]$LocalMarketplaces,
         [Parameter(Mandatory)][PSCustomObject]$Config
     )
-    $base   = Get-PluginBaseline $Config
+    $base   = Get-EffectiveBaseline $Config $LocalPlugins $Remote
     $ignore = Get-PluginIgnore $Config
     $plugins = New-OrdinalTable
     foreach ($k in $Remote.Plugins.Keys) { $plugins[$k] = $Remote.Plugins[$k] }
@@ -722,18 +762,20 @@ function Set-ConfigProperty {
 }
 
 # Updates pluginBaseline: an id where this machine now matches the remote
-# takes that state, the rest keep their old baseline.
+# takes that state, the rest keep their old baseline. An ignored id records
+# this machine's state, so removing it from pluginIgnore later does not turn
+# it into a local change that a push would send.
 function Update-PluginBaseline {
     param(
         [Parameter(Mandatory)][PSCustomObject]$Config,
         [Parameter(Mandatory)][hashtable]$Remote,
         [Parameter(Mandatory)][hashtable]$LocalPlugins
     )
-    $base   = Get-PluginBaseline $Config
+    $base   = Get-EffectiveBaseline $Config $LocalPlugins $Remote
     $ignore = Get-PluginIgnore $Config
     foreach ($id in (Get-SortedIds @($base, $LocalPlugins, $Remote.Plugins))) {
-        if ($ignore -ccontains $id) { $base.Remove($id); continue }
-        if (-not (Test-PluginStateEqual $LocalPlugins[$id] $Remote.Plugins[$id])) { continue }
+        $agreed = Test-PluginStateEqual $LocalPlugins[$id] $Remote.Plugins[$id]
+        if (-not $agreed -and $ignore -cnotcontains $id) { continue }
         if ($null -eq $LocalPlugins[$id]) { $base.Remove($id) } else { $base[$id] = $LocalPlugins[$id] }
     }
     Set-PluginBaseline $Config $base
@@ -753,9 +795,16 @@ function Write-PluginList {
         [Parameter(Mandatory)][string]$SyncDir,
         [Parameter(Mandatory)][PSCustomObject]$Config
     )
-    $path   = Join-Path $SyncDir $script:PluginsFile
-    $remote = Read-RepoPluginList $SyncDir
-    $new    = Build-PushedPluginList $remote (Get-LocalPlugins $ClaudeDir) (Get-LocalMarketplaces $ClaudeDir) $Config
+    $path  = Join-Path $SyncDir $script:PluginsFile
+    $state = Get-PluginState $ClaudeDir $SyncDir
+    if ($null -eq $state) { return }
+    $remote = $state.Remote
+    try {
+        $markets = Get-LocalMarketplaces $ClaudeDir
+    } catch {
+        $markets = New-OrdinalTable
+    }
+    $new    = Build-PushedPluginList $remote $state.Local $markets $Config
     if ((Test-Path -LiteralPath $path) -and
         (ConvertTo-PluginListJson $new -Compress) -ceq (ConvertTo-PluginListJson $remote -Compress)) { return }
     New-Item -ItemType Directory -Force -Path $SyncDir | Out-Null
@@ -766,8 +815,10 @@ function Write-PluginList {
 # Push and pull: records the plugin states now agreed with the remote.
 function Save-PluginBaseline {
     param([Parameter(Mandatory)][string]$ClaudeDir, [Parameter(Mandatory)][string]$SyncDir)
+    $state = Get-PluginState $ClaudeDir $SyncDir
+    if ($null -eq $state) { return }
     $config = Load-SyncConfig
-    Update-PluginBaseline $config (Read-RepoPluginList $SyncDir) (Get-LocalPlugins $ClaudeDir)
+    Update-PluginBaseline $config $state.Remote $state.Local
     Save-SyncConfig $config
 }
 
@@ -828,7 +879,10 @@ function Save-PullPluginState {
     $localPlugins = Get-LocalPlugins $ClaudeDir
     $config = Load-SyncConfig
     $ignore = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($id in @(Get-PluginIgnore $config) + $Never) { [void]$ignore.Add($id) }
+    # Assign first: the function returns the list wrapped, and @(...) around
+    # the call would keep that wrapper as a single element
+    $existing = Get-PluginIgnore $config
+    foreach ($id in @($existing) + $Never) { if ($id) { [void]$ignore.Add($id) } }
     Set-ConfigProperty $config 'pluginIgnore' @($ignore)
     Update-PluginBaseline $config $Remote $localPlugins
     $base = Get-PluginBaseline $config
@@ -845,9 +899,11 @@ function Save-PullPluginState {
 function Sync-PluginsAfterPull {
     param([Parameter(Mandatory)][string]$ClaudeDir, [Parameter(Mandatory)][string]$SyncDir)
     if (-not (Test-Path -LiteralPath (Join-Path $SyncDir $script:PluginsFile))) { return }
+    $state = Get-PluginState $ClaudeDir $SyncDir
+    if ($null -eq $state) { return }
     $config = Load-SyncConfig
-    $remote = Read-RepoPluginList $SyncDir
-    $diffs  = Get-PluginDifferences $remote (Get-LocalPlugins $ClaudeDir) $config
+    $remote = $state.Remote
+    $diffs  = Get-PluginDifferences $remote $state.Local $config
     $pending = @($diffs | Where-Object { $_.Kind -eq 'push' })
     $ask     = @($diffs | Where-Object { $_.Kind -eq 'ask' })
 
@@ -868,7 +924,9 @@ function Sync-PluginsAfterPull {
         Write-Host "  $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
     }
     $askIds = [string[]]@($ask | ForEach-Object { $_.Id })
-    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) {
+    # -NonInteractive (e.g. a scheduled task) keeps a console but Read-Host fails
+    $nonInteractive = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni' }).Count -gt 0
+    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive -or $nonInteractive) {
         Write-Host "No console input, so no plugin changes were made. Run the pull in a terminal to choose."
         Save-PullPluginState $ClaudeDir $remote $askIds @() @()
         return
@@ -891,7 +949,6 @@ function Sync-PluginsAfterPull {
             'enabled/disabled'      { '[E]nable / [S]kip / [N]ever on this machine' }
             'disabled/enabled'      { '[D]isable / [S]kip / [N]ever on this machine' }
             'not installed/enabled' { '[U]ninstall / [D]isable / [P]ush back to shared list / [S]kip / [N]ever (local-only)' }
-            'not installed/disabled' { '[U]ninstall / [P]ush back to shared list / [S]kip / [N]ever (local-only)' }
             default { $null }
         }
         if ($null -eq $choices) { continue }

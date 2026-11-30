@@ -23,8 +23,14 @@ save_sync_config() {
     local config="$1"
     local path
     path="$(get_sync_config_path)"
+    # Never replace the config with something that is not a JSON object
+    if ! jq -e 'type == "object"' <<< "$config" >/dev/null 2>&1; then
+        echo "Error: refusing to write an invalid sync config to $path" >&2
+        return 1
+    fi
     mkdir -p "$(dirname "$path")"
-    printf '%s\n' "$config" > "$path"
+    printf '%s\n' "$config" > "$path.tmp"
+    mv -f "$path.tmp" "$path"
 }
 
 # PATH RESOLUTION
@@ -87,6 +93,8 @@ is_synced() {
     local rel_path="$1"
     # Never touch git metadata, even if an include pattern would match it.
     [[ "$rel_path" == .git || "$rel_path" == .git/* ]] && return 1
+    # The shared plugin list lives next to the synced files but is not one
+    [[ "$rel_path" == "$PLUGINS_FILE" ]] && return 1
     is_included "$rel_path" || return 1
     ! is_excluded "$rel_path" "${_CS_EXCLUSIONS[@]+"${_CS_EXCLUSIONS[@]}"}"
 }
@@ -442,6 +450,11 @@ assert_jq_available() {
         _install_hint jq
         exit 1
     fi
+    # IN and $ARGS need jq 1.6
+    if ! jq -n 'IN(1; 1) and ($ARGS | type == "object")' >/dev/null 2>&1; then
+        echo "Error: jq 1.6 or newer is required (found $(jq --version 2>&1))." >&2
+        exit 1
+    fi
 }
 
 # USER PROMPTS
@@ -581,40 +594,65 @@ show_script_update_notice() {
 #                    what changed on this machine and a pull does not ask
 #                    about changes still waiting to be pushed
 #   pluginIgnore   - ids this machine never asks about or pushes ("Never")
+# plugins.json comes from a shared repo, so it is untrusted: every id and
+# marketplace source is validated before it reaches the CLI or the terminal,
+# and a file of the wrong shape is read as an empty list.
+# Mirrored in _common.ps1; keep the two in step.
 
 PLUGINS_FILE='plugins.json'
 # Leading alphanumeric so an id or source can never be read as a CLI option.
-PLUGIN_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$'
+# \A and \z: jq's regex engine treats ^ and $ as line anchors.
+PLUGIN_ID_RE='\A[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\z'
 GITHUB_REPO_RE='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
-GIT_URL_RE='^(https://|git@)[^[:space:]]+$'
+# [[:graph:]] has no spaces or control characters, so a source shown in the
+# confirm prompt cannot carry terminal escape sequences.
+GIT_URL_RE='^(https://|git@)[[:graph:]]+$'
 
+# Shared jq helpers. obj: anything that is not an object becomes {}.
+# ignored: the pluginIgnore list. baseline: pluginBaseline, or on a machine
+# that has none yet, its local state for ids already in the shared list, so a
+# first push adds what is new without overwriting other machines' entries.
+# off: a pair that needs no action because the plugin is off on both sides.
+PLUGIN_JQ_DEFS='
+def obj: if type == "object" then . else {} end;
+def ignored($cfg): $cfg.pluginIgnore | if type == "array" then map(select(type == "string")) else [] end;
+def baseline($cfg; $local; $remote):
+    if ($cfg | has("pluginBaseline"))
+    then ($cfg.pluginBaseline | obj | with_entries(select(.value | type == "boolean")))
+    else ($local | with_entries(select(.key as $k | $remote.plugins | has($k)))) end;
+def off: . == [false, null] or . == [null, false];
+'
+
+# Prints the file, or {} when it is missing or blank.
 _read_json_or_empty() {
-    if [[ -f "$1" ]]; then cat "$1"; else echo '{}'; fi
+    if [[ -f "$1" ]] && grep -q '[^[:space:]]' "$1"; then cat "$1"; else echo '{}'; fi
 }
 
 # Prints this machine's user-scope plugins as {"id": true|false}.
 get_local_plugins() {
-    local claude_dir="$1"
-    jq -n -S \
-        --argjson inst "$(_read_json_or_empty "$claude_dir/plugins/installed_plugins.json")" \
-        --argjson set "$(_read_json_or_empty "$claude_dir/settings.json")" '
-        ($inst.plugins // {}) | with_entries(
-            select(any(.value[]?; .scope == "user"))
-            | .value = ($set.enabledPlugins[.key] == true))'
+    local claude_dir="$1" inst set
+    inst=$(_read_json_or_empty "$claude_dir/plugins/installed_plugins.json")
+    set=$(_read_json_or_empty "$claude_dir/settings.json")
+    jq -n -S --argjson inst "$inst" --argjson set "$set" "$PLUGIN_JQ_DEFS"'
+        ($set | obj | .enabledPlugins | obj) as $en
+        | $inst | obj | .plugins | obj
+        | with_entries(
+            select(.value | type == "array" and any(.[]; type == "object" and .scope == "user"))
+            | .value = ($en[.key] == true))'
 }
 
 # Prints this machine's known marketplaces as {"name": <source>}.
 get_local_marketplaces() {
     local claude_dir="$1"
-    jq -S 'map_values(.source) | with_entries(select(.value | type == "object"))' \
+    jq -S "$PLUGIN_JQ_DEFS"'obj | map_values(obj | .source) | with_entries(select(.value | type == "object"))' \
         <<< "$(_read_json_or_empty "$claude_dir/plugins/known_marketplaces.json")"
 }
 
 # Reads plugins.json text on stdin, prints it keeping only well-formed entries.
 normalize_plugin_list() {
-    jq -S --arg re "$PLUGIN_ID_RE" '{
-        plugins: ((.plugins // {}) | with_entries(select((.key | test($re)) and (.value | type == "boolean")))),
-        marketplaces: ((.marketplaces // {}) | with_entries(select(.value | type == "object")))
+    jq -S --arg re "$PLUGIN_ID_RE" "$PLUGIN_JQ_DEFS"'obj | {
+        plugins: (.plugins | obj | with_entries(select((.key | test($re)) and (.value | type == "boolean")))),
+        marketplaces: (.marketplaces | obj | with_entries(select(.value | type == "object")))
     }'
 }
 
@@ -622,20 +660,33 @@ read_repo_plugin_list() {
     _read_json_or_empty "$1/$PLUGINS_FILE" | normalize_plugin_list
 }
 
+# Sets globals _CS_REMOTE_PLUGINS and _CS_LOCAL_PLUGINS. Returns 1, with a
+# warning, when either cannot be read (e.g. invalid JSON), so callers skip the
+# plugin step instead of aborting the sync or writing a broken list.
+_load_plugin_state() {
+    local claude_dir="$1" sync_dir="$2"
+    if _CS_REMOTE_PLUGINS=$(read_repo_plugin_list "$sync_dir" 2>/dev/null) &&
+        _CS_LOCAL_PLUGINS=$(get_local_plugins "$claude_dir" 2>/dev/null); then
+        return 0
+    fi
+    echo "Warning: plugin sync skipped, $sync_dir/$PLUGINS_FILE or this machine's plugin files are not valid JSON." >&2
+    return 1
+}
+
 # Prints "kind<TAB>id<TAB>remote<TAB>local" for each plugin whose state here
 # differs from the remote list (states: true, false, null). kind is "push" when
 # only this machine changed it since the baseline (the next push sends it),
-# "ask" otherwise. Ignored ids are skipped, and so is a plugin disabled on the
-# remote but not installed here, since it is off either way. Without a
+# "ask" otherwise. Ignored ids are skipped, and so are plugins that are off on
+# both sides (disabled on one, not installed on the other). Without a
 # baseline (first plugin sync on this machine) every difference is "ask".
 get_plugin_differences() {
     local remote="$1" local_plugins="$2" config="$3"
     jq -nr --arg re "$PLUGIN_ID_RE" --argjson remote "$remote" \
-        --argjson local "$local_plugins" --argjson cfg "$config" '
-        ($cfg.pluginIgnore // []) as $ign | ($cfg | has("pluginBaseline")) as $hasBase
-        | ($cfg.pluginBaseline // {}) as $base | $remote.plugins as $rp
+        --argjson local "$local_plugins" --argjson cfg "$config" "$PLUGIN_JQ_DEFS"'
+        ignored($cfg) as $ign | ($cfg | has("pluginBaseline")) as $hasBase
+        | baseline($cfg; $local; $remote) as $base | $remote.plugins as $rp
         | ($rp + $local) | keys[] | select(test($re) and (IN($ign[]) | not))
-        | [., $rp[.], $local[.], $base[.]] | select(.[1] != .[2] and .[1:3] != [false, null])
+        | [., $rp[.], $local[.], $base[.]] | select(.[1] != .[2] and (.[1:3] | off | not))
         | [(if $hasBase and .[1] == .[3] then "push" else "ask" end)] + .[0:3]
         | map(tostring) | join("\t")'
 }
@@ -645,8 +696,8 @@ get_plugin_differences() {
 build_pushed_plugin_list() {
     local remote="$1" local_plugins="$2" marketplaces="$3" config="$4"
     jq -n -S --arg re "$PLUGIN_ID_RE" --argjson remote "$remote" \
-        --argjson local "$local_plugins" --argjson mk "$marketplaces" --argjson cfg "$config" '
-        ($cfg.pluginBaseline // {}) as $base | ($cfg.pluginIgnore // []) as $ign
+        --argjson local "$local_plugins" --argjson mk "$marketplaces" --argjson cfg "$config" "$PLUGIN_JQ_DEFS"'
+        baseline($cfg; $local; $remote) as $base | ignored($cfg) as $ign
         | reduce (($local + $base) | keys[] | select(test($re) and (IN($ign[]) | not))) as $id
             ($remote.plugins;
              if $local[$id] == $base[$id] then .
@@ -659,26 +710,27 @@ build_pushed_plugin_list() {
 }
 
 # Prints config with pluginBaseline updated: an id where this machine now
-# matches the remote takes that state, the rest keep their old baseline.
+# matches the remote takes that state, the rest keep their old baseline. An
+# ignored id records this machine's state, so removing it from pluginIgnore
+# later does not turn it into a local change that a push would send.
 update_plugin_baseline() {
     local config="$1" remote="$2" local_plugins="$3"
-    jq --argjson remote "$remote" --argjson local "$local_plugins" '
-        (.pluginBaseline // {}) as $base | (.pluginIgnore // []) as $ign
+    jq --argjson remote "$remote" --argjson local "$local_plugins" "$PLUGIN_JQ_DEFS"'
+        . as $cfg | baseline($cfg; $local; $remote) as $base | ignored($cfg) as $ign
         | .pluginBaseline = reduce (($base + $local + $remote.plugins) | keys[]) as $id
             ($base;
-             if ($id | IN($ign[])) then del(.[$id])
-             elif $local[$id] != $remote.plugins[$id] then .
-             elif $local[$id] == null then del(.[$id])
-             else .[$id] = $local[$id] end)' <<< "$config"
+             if ($id | IN($ign[])) or $local[$id] == $remote.plugins[$id] then
+                 (if $local[$id] == null then del(.[$id]) else .[$id] = $local[$id] end)
+             else . end)' <<< "$config"
 }
 
 # Push: writes plugins.json into sync_dir when the shared list changes.
 write_plugin_list() {
-    local claude_dir="$1" sync_dir="$2" config="$3" remote new
-    remote=$(read_repo_plugin_list "$sync_dir")
-    new=$(build_pushed_plugin_list "$remote" "$(get_local_plugins "$claude_dir")" \
-        "$(get_local_marketplaces "$claude_dir")" "$config")
-    [[ "$new" == "$remote" && -f "$sync_dir/$PLUGINS_FILE" ]] && return 0
+    local claude_dir="$1" sync_dir="$2" config="$3" new
+    _load_plugin_state "$claude_dir" "$sync_dir" || return 0
+    new=$(build_pushed_plugin_list "$_CS_REMOTE_PLUGINS" "$_CS_LOCAL_PLUGINS" \
+        "$(get_local_marketplaces "$claude_dir" 2>/dev/null || echo '{}')" "$config")
+    [[ "$new" == "$_CS_REMOTE_PLUGINS" && -f "$sync_dir/$PLUGINS_FILE" ]] && return 0
     mkdir -p "$sync_dir"
     printf '%s\n' "$new" > "$sync_dir/$PLUGINS_FILE"
     echo "  Plugins  : shared plugin list updated"
@@ -686,10 +738,11 @@ write_plugin_list() {
 
 # Push and pull: records the plugin states now agreed with the remote.
 save_plugin_baseline() {
-    local claude_dir="$1" sync_dir="$2" config
+    local claude_dir="$1" sync_dir="$2" config new
+    _load_plugin_state "$claude_dir" "$sync_dir" || return 0
     config=$(load_sync_config)
-    save_sync_config "$(update_plugin_baseline "$config" "$(read_repo_plugin_list "$sync_dir")" \
-        "$(get_local_plugins "$claude_dir")")"
+    new=$(update_plugin_baseline "$config" "$_CS_REMOTE_PLUGINS" "$_CS_LOCAL_PLUGINS")
+    save_sync_config "$new"
 }
 
 _plugin_state_label() {
@@ -710,11 +763,12 @@ _claude_plugin() {
 _ensure_marketplace() {
     local id="$1" remote="$2" claude_dir="$3" mk arg
     mk="${id#*@}"
-    jq -e --arg m "$mk" 'has($m)' <<< "$(get_local_marketplaces "$claude_dir")" >/dev/null && return 0
+    jq -e --arg m "$mk" 'has($m)' <<< "$(get_local_marketplaces "$claude_dir" 2>/dev/null || echo '{}')" >/dev/null && return 0
     arg=$(jq -r --arg m "$mk" '.marketplaces[$m] // {}
         | if .source == "github" then .repo
           elif .source == "git" or .source == "url" then .url
-          else null end // empty' <<< "$remote")
+          else null end
+        | strings' <<< "$remote")
     if ! [[ "$arg" =~ $GITHUB_REPO_RE || "$arg" =~ $GIT_URL_RE ]]; then
         echo "  Marketplace '$mk' is not known here and the shared list has no usable source for it."
         echo "  Add it by hand with: claude plugin marketplace add <source>"
@@ -729,10 +783,12 @@ _ensure_marketplace() {
 sync_plugins_after_pull() {
     local claude_dir="$1" sync_dir="$2"
     [[ -f "$sync_dir/$PLUGINS_FILE" ]] || return 0
-    local config remote local_plugins line id rv lv
+    _load_plugin_state "$claude_dir" "$sync_dir" || return 0
+    local config remote local_plugins diffs line id rv lv
     config=$(load_sync_config)
-    remote=$(read_repo_plugin_list "$sync_dir")
-    local_plugins=$(get_local_plugins "$claude_dir")
+    remote="$_CS_REMOTE_PLUGINS"
+    local_plugins="$_CS_LOCAL_PLUGINS"
+    diffs=$(get_plugin_differences "$remote" "$local_plugins" "$config")
 
     local -a ask=() pending=()
     while IFS= read -r line; do
@@ -742,7 +798,7 @@ sync_plugins_after_pull() {
         else
             ask+=("${line#*$'\t'}")
         fi
-    done < <(get_plugin_differences "$remote" "$local_plugins" "$config")
+    done <<< "$diffs"
 
     if [[ ${#pending[@]} -gt 0 ]]; then
         echo "Plugin changes on this machine, sent on next push:"
@@ -785,7 +841,6 @@ sync_plugins_after_pull() {
             true_false) choices='[E]nable / [S]kip / [N]ever on this machine' ;;
             false_true) choices='[D]isable / [S]kip / [N]ever on this machine' ;;
             null_true)  choices='[U]ninstall / [D]isable / [P]ush back to shared list / [S]kip / [N]ever (local-only)' ;;
-            null_false) choices='[U]ninstall / [P]ush back to shared list / [S]kip / [N]ever (local-only)' ;;
             *) continue ;;
         esac
         # Indirect variable instead of an associative array: macOS ships bash 3.2
@@ -842,7 +897,7 @@ _save_pull_plugin_state() {
     local claude_dir="$1" remote="$2" hold="$3" never="$4" push="$5" config local_plugins
     local_plugins=$(get_local_plugins "$claude_dir")
     config=$(load_sync_config)
-    config=$(jq --argjson never "$never" '.pluginIgnore = ((.pluginIgnore // []) + $never | unique)' <<< "$config")
+    config=$(jq --argjson never "$never" "$PLUGIN_JQ_DEFS"'.pluginIgnore = (ignored(.) + $never | unique)' <<< "$config")
     config=$(update_plugin_baseline "$config" "$remote" "$local_plugins")
     config=$(jq --argjson hold "$hold" --argjson push "$push" --argjson local "$local_plugins" '
         .pluginBaseline |= (

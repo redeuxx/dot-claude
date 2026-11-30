@@ -130,13 +130,18 @@ fi
 
 plugin_ref=HEAD
 [[ "$fetch_ok" == true ]] && plugin_ref=FETCH_HEAD
-if remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "$repo_dir" "$sync_dir")$PLUGINS_FILE" 2>/dev/null); then
+if ! remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "$repo_dir" "$sync_dir")$PLUGINS_FILE" 2>/dev/null); then
+    echo "Plugins: no shared plugin list yet -> run ./claude-sync-push.sh to create one"
+elif ! plugin_remote=$( (grep -q '[^[:space:]]' <<< "$remote_plugins" && printf '%s' "$remote_plugins" || echo '{}') | normalize_plugin_list 2>/dev/null) ||
+    ! plugin_local=$(get_local_plugins "$claude_dir" 2>/dev/null) ||
+    ! plugin_diffs=$(get_plugin_differences "$plugin_remote" "$plugin_local" "$config" 2>/dev/null); then
+    echo "Plugins: could not compare, the shared plugin list or local plugin files are not valid JSON"
+else
     plugin_ask=() plugin_push=()
     while IFS= read -r line; do
         [[ "$line" == ask$'\t'* ]] && plugin_ask+=("${line#*$'\t'}")
         [[ "$line" == push$'\t'* ]] && plugin_push+=("${line#*$'\t'}")
-    done < <(get_plugin_differences "$(normalize_plugin_list <<< "$remote_plugins")" \
-        "$(get_local_plugins "$claude_dir")" "$config")
+    done <<< "$plugin_diffs"
     if [[ ${#plugin_ask[@]} -eq 0 && ${#plugin_push[@]} -eq 0 ]]; then
         echo "Plugins: match the shared list"
     else
@@ -149,8 +154,6 @@ if remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "$r
             done
         fi
     fi
-else
-    echo "Plugins: no shared plugin list yet -> run ./claude-sync-push.sh to create one"
 fi
 
 # CONFLICT SUMMARY

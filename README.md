@@ -161,19 +161,20 @@ cloudflare@claude-plugins-official (shared: enabled, here: not installed)
 | enabled | disabled | Enable, Skip, Never |
 | disabled | enabled | Disable, Skip, Never |
 | not listed | enabled | Uninstall, Disable, Push back to shared list, Skip, Never (local-only) |
-| not listed | disabled | Uninstall, Push back to shared list, Skip, Never (local-only) |
 
 - **Skip** changes nothing and asks again next pull. A push leaves the shared entry alone.
 - **Never** stops asking about that plugin on this machine only, and this machine never pushes it. Never choices are kept in `pluginIgnore` in `~/.claude-sync/config.json`, which is not synced; remove an id there to be asked again.
 - **Uninstall** keeps the plugin's data directory (`--keep-data`).
 - When several plugins need the same kind of answer, you are offered to reuse your answer for the rest.
 - Before installing from a marketplace this machine does not know, pull shows its source and asks first, since its plugins can run code on this machine. Only GitHub `owner/repo`, `https://` and `git@` sources are accepted.
-- A plugin disabled in the shared list and not installed here is not asked about.
+- A plugin that is off on both sides (disabled in the shared list and not installed here, or the other way round) is not asked about.
 - Changes you made here and have not pushed yet are listed, not asked about.
 
 Without a terminal (e.g. a scheduled pull), or without `claude` on PATH, pull lists the differences and changes nothing. `claude-sync-status` shows the plugin differences too. Changes take effect in new Claude Code sessions.
 
-The first push from any machine creates the shared list. Until one exists, pull leaves plugins alone.
+The first push from any machine creates the shared list. Until one exists, pull leaves plugins alone. A machine's first push only adds plugins the shared list does not have yet; it never changes entries that are already there.
+
+If `plugins.json` or this machine's plugin files are not valid JSON, the plugin step is skipped with a warning and the file sync carries on. The bash scripts need jq 1.6 or newer.
 
 ## Script Updates
 

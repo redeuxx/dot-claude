@@ -136,7 +136,9 @@ try {
 } catch {}
 if ($null -ne $remotePluginsText) {
     try {
-        $remotePlugins = ConvertTo-PluginList ($remotePluginsText | ConvertFrom-Json)
+        # A blank shared list reads as empty, as in Read-JsonFile
+        $parsed = if ($remotePluginsText.Trim() -eq '') { $null } else { $remotePluginsText | ConvertFrom-Json }
+        $remotePlugins = ConvertTo-PluginList $parsed
         $pluginDiffs = Get-PluginDifferences $remotePlugins (Get-LocalPlugins $claudeDir) $config
         $pluginAsk  = @($pluginDiffs | Where-Object { $_.Kind -eq 'ask' })
         $pluginPush = @($pluginDiffs | Where-Object { $_.Kind -eq 'push' })
