@@ -427,9 +427,28 @@ function Show-ConflictDiff {
         }
         Write-Host ""
         Write-Host "Diff of ${RepoRel} (- remote, + local):"
-        # Out-Host keeps git's output out of the caller's return value
-        & git -C $RepoDir -c core.safecrlf=false --no-pager diff --color=always FETCH_HEAD -- $RepoRel 2>&1 | Out-Host
+        # File content is untrusted: control characters become '?' so escape
+        # sequences cannot drive the terminal. The diff goes through a file
+        # because PowerShell splits native output on a lone CR, which would let
+        # content forge diff lines. Write-Host keeps the output out of the
+        # caller's return value and supplies the colour
+        $tmp = [IO.Path]::GetTempFileName()
+        & git -C $RepoDir -c core.safecrlf=false --no-pager diff --no-color "--output=$tmp" FETCH_HEAD -- $RepoRel 2>&1 | Out-Host
+        $text = [IO.File]::ReadAllText($tmp, [Text.UTF8Encoding]::new($false)) -replace '\r\n', "`n"
+        $header = $false
+        foreach ($raw in ($text.TrimEnd("`n") -split "`n")) {
+            if ($raw -eq '') { continue }
+            $line = $raw -replace '[\x00-\x08\x0B-\x1F\x7F-\x9F]', '?'
+            if ($line.StartsWith('diff --git')) { $header = $true }
+            if ($header -and $line.StartsWith('@@')) { $header = $false }
+            $color = if ($header) { $null }
+                     elseif ($line.StartsWith('@@')) { 'Cyan' }
+                     elseif ($line.StartsWith('-')) { 'Red' }
+                     elseif ($line.StartsWith('+')) { 'Green' }
+            if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
+        }
     } finally {
+        if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         & git -C $RepoDir reset -q -- $RepoRel 2>&1 | Out-Null
         & git -C $RepoDir checkout -- $RepoRel 2>&1 | Out-Null
         & git -C $RepoDir clean -fq -- $RepoRel 2>&1 | Out-Null

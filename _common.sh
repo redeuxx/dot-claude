@@ -488,7 +488,20 @@ show_conflict_diff() {
             rm -f "$repo_dir/$repo_rel"
         fi
         printf '\nDiff of %s (- remote, + local):\n' "$repo_rel"
-        git -C "$repo_dir" -c core.safecrlf=false diff --color=always FETCH_HEAD -- "$repo_rel" || true
+        # File content is untrusted: control characters (C0, DEL, UTF-8 C1) become
+        # '?' so escape sequences cannot drive the terminal, then colour is added here
+        git -C "$repo_dir" -c core.safecrlf=false --no-pager diff --no-color FETCH_HEAD -- "$repo_rel" \
+            | LC_ALL=C sed $'s/\r$//; s/[\001-\010\013-\037\177]/?/g; s/\302[\200-\237]/?/g' \
+            | awk -v e=$'\033' '
+                /^diff --git/ { h = 1 }
+                h && /^@@/    { h = 0 }
+                { c = "" }
+                h             { c = "1" }
+                !h && /^@@/   { c = "36" }
+                !h && /^-/    { c = "31" }
+                !h && /^\+/   { c = "32" }
+                c != ""       { print e "[" c "m" $0 e "[0m"; next }
+                { print }' || true
     ) >/dev/tty
 }
 
