@@ -161,11 +161,13 @@ function Copy-ClaudeToRepo {
     return $copied.ToArray()
 }
 
+# $Skip: .claude-relative paths to leave alone (conflicts resolved as local or merged)
 function Copy-RepoToClaude {
     param(
         [Parameter(Mandatory)][string]$RepoDir,
         [Parameter(Mandatory)][string]$ClaudeDir,
-        [Parameter(Mandatory)][hashtable]$Filter
+        [Parameter(Mandatory)][hashtable]$Filter,
+        [string[]]$Skip = @()
     )
     $copied = [System.Collections.Generic.List[string]]::new()
 
@@ -174,6 +176,7 @@ function Copy-RepoToClaude {
         $fullPath = $_.FullName
         $relPath  = $fullPath.Substring($RepoDir.Length).TrimStart('\', '/').Replace('\', '/')
         if (-not (Test-IsSynced $relPath $Filter)) { return }
+        if ($Skip -contains $relPath) { return }
 
         $dest = Join-Path $ClaudeDir ($relPath.Replace('/', '\'))
         $destDir = Split-Path $dest -Parent
@@ -212,7 +215,8 @@ function Remove-StaleClaudeFiles {
     param(
         [Parameter(Mandatory)][string]$ClaudeDir,
         [Parameter(Mandatory)][string]$SyncDir,
-        [Parameter(Mandatory)][hashtable]$Filter
+        [Parameter(Mandatory)][hashtable]$Filter,
+        [string[]]$Skip = @()
     )
     $deleted = [System.Collections.Generic.List[string]]::new()
 
@@ -220,6 +224,7 @@ function Remove-StaleClaudeFiles {
         $fullPath = $_.FullName
         $relPath  = $fullPath.Substring($ClaudeDir.Length).TrimStart('\', '/').Replace('\', '/')
         if (-not (Test-IsSynced $relPath $Filter)) { return }
+        if ($Skip -contains $relPath) { return }
 
         $repoFile = Join-Path $SyncDir ($relPath.Replace('/', '\'))
         if (-not (Test-Path $repoFile)) {
@@ -456,39 +461,106 @@ function Show-ConflictDiff {
     }
 }
 
-function Select-ConflictWinner {
+# Three-way merges one conflicting repo-relative file (base = $BaseCommit,
+# remote = FETCH_HEAD, local = .claude) into $TmpDir\merged. Base and remote are
+# checked out with the repo's filters, so line endings match what pull copies.
+# Returns @{ Path = merged file } on a clean merge, else @{ Reason = why not }.
+function Merge-ConflictFile {
+    param(
+        [Parameter(Mandatory)][string]$ClaudeDir,
+        [Parameter(Mandatory)][string]$RepoDir,
+        [Parameter(Mandatory)][string]$SyncDir,
+        [Parameter(Mandatory)][string]$RepoRel,
+        [Parameter(Mandatory)][string]$BaseCommit,
+        [Parameter(Mandatory)][string]$TmpDir
+    )
+    $ErrorActionPreference = 'Continue'
+    $claudeRel = ConvertTo-ClaudeRelPath $RepoRel (Get-SubdirPrefix $RepoDir $SyncDir)
+    $localFull = Join-Path $ClaudeDir ($claudeRel.Replace('/', '\'))
+    if (-not (Test-Path -LiteralPath $localFull)) { return @{ Reason = 'deleted locally' } }
+    $file = @{}
+    foreach ($side in 'base', 'remote', 'merged') {
+        New-Item -ItemType Directory -Force -Path (Join-Path $TmpDir $side) | Out-Null
+        $file[$side] = Join-Path (Join-Path $TmpDir $side) ($RepoRel.Replace('/', '\'))
+    }
+    & git -C $RepoDir "--work-tree=$(Join-Path $TmpDir 'remote')" restore --source=FETCH_HEAD -- $RepoRel 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return @{ Reason = 'deleted remotely' } }
+    & git -C $RepoDir "--work-tree=$(Join-Path $TmpDir 'base')" restore "--source=$BaseCommit" -- $RepoRel 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        # New on both sides: merge against an empty base
+        New-Item -ItemType Directory -Force -Path (Split-Path $file.base) | Out-Null
+        [IO.File]::WriteAllBytes($file.base, [byte[]]@())
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path $file.merged) | Out-Null
+    Copy-Item -LiteralPath $localFull -Destination $file.merged -Force
+    # Merge with LF endings so a CRLF vs LF difference is not a conflict, then
+    # give the result CRLF again if the local copy used it. Latin-1 maps bytes
+    # 1:1, so the file's own encoding passes through untouched
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $crlf = $false
+    foreach ($side in 'base', 'remote', 'merged') {
+        $text = $latin1.GetString([IO.File]::ReadAllBytes($file[$side]))
+        if ($side -eq 'merged') { $crlf = $text.Contains("`r`n") }
+        [IO.File]::WriteAllBytes($file[$side], $latin1.GetBytes($text.Replace("`r`n", "`n")))
+    }
+    & git merge-file -q $file.merged $file.base $file.remote 2>&1 | Out-Null
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0) {
+        if ($crlf) {
+            $text = $latin1.GetString([IO.File]::ReadAllBytes($file.merged))
+            [IO.File]::WriteAllBytes($file.merged, $latin1.GetBytes($text.Replace("`n", "`r`n")))
+        }
+        return @{ Path = $file.merged }
+    }
+    if ($rc -gt 0 -and $rc -lt 128) { return @{ Reason = 'both sides changed the same lines' } }
+    return @{ Reason = 'binary or unreadable file' }
+}
+
+# Asks file by file how to resolve each conflict. Returns a hashtable of
+# .claude-relative path -> 'local', 'remote', or the path of a merged copy.
+function Resolve-ConflictFiles {
     param(
         [Parameter(Mandatory)][string[]]$ConflictFiles,
         [Parameter(Mandatory)][string]$ClaudeDir,
         [Parameter(Mandatory)][string]$RepoDir,
-        [Parameter(Mandatory)][string]$SyncDir
+        [Parameter(Mandatory)][string]$SyncDir,
+        [Parameter(Mandatory)][string]$BaseCommit,
+        [Parameter(Mandatory)][string]$TmpDir
     )
+    $prefix = Get-SubdirPrefix $RepoDir $SyncDir
+    $result = @{}
     Write-Host ""
-    Write-Host "CONFLICT: The following files changed both locally and remotely:"
+    Write-Host "CONFLICT: $($ConflictFiles.Count) file(s) changed both locally and remotely."
     for ($i = 0; $i -lt $ConflictFiles.Count; $i++) {
-        Write-Host "  [$($i + 1)] $($ConflictFiles[$i])"
-    }
-    Write-Host ""
-    while ($true) {
-        $response = Read-Host "Which version wins? [L]ocal / [R]emote / [D]iff"
-        if ($response -match '^[Ll]') { return 'local' }
-        if ($response -match '^[Rr]') { return 'remote' }
-        if ($response -match '^[Dd]') {
-            $pick = '1'
-            if ($ConflictFiles.Count -gt 1) {
-                $pick = Read-Host "Diff which file? [1-$($ConflictFiles.Count)]"
+        $repoRel   = $ConflictFiles[$i]
+        $claudeRel = ConvertTo-ClaudeRelPath $repoRel $prefix
+        Write-Host ""
+        Write-Host "[$($i + 1)/$($ConflictFiles.Count)] $repoRel"
+        while ($true) {
+            $response = Read-Host "[M]erge / [L]ocal / [R]emote / [D]iff"
+            # No console input left: stop rather than loop forever
+            if ($null -eq $response) { throw "No input for conflict resolution; nothing was changed." }
+            if ($response -match '^[Ll]') { $result[$claudeRel] = 'local'; break }
+            if ($response -match '^[Rr]') { $result[$claudeRel] = 'remote'; break }
+            if ($response -match '^[Dd]') {
+                Show-ConflictDiff $ClaudeDir $RepoDir $SyncDir $repoRel
+                Write-Host ""
+                continue
             }
-            $n = 0
-            if ([int]::TryParse($pick, [ref]$n) -and $n -ge 1 -and $n -le $ConflictFiles.Count) {
-                Show-ConflictDiff $ClaudeDir $RepoDir $SyncDir $ConflictFiles[$n - 1]
-            } else {
-                Write-Host "Please enter a number from 1 to $($ConflictFiles.Count)."
+            if ($response -match '^[Mm]') {
+                $merge = Merge-ConflictFile $ClaudeDir $RepoDir $SyncDir $repoRel $BaseCommit $TmpDir
+                if ($merge.Path) {
+                    Write-Host "Merged cleanly."
+                    $result[$claudeRel] = $merge.Path
+                    break
+                }
+                Write-Host "Cannot merge automatically ($($merge.Reason)). Choose L or R."
+                continue
             }
-            Write-Host ""
-            continue
+            Write-Host "Please enter M, L, R or D."
         }
-        Write-Host "Please enter L, R or D."
     }
+    return $result
 }
 
 # SCRIPT UPDATE CHECK

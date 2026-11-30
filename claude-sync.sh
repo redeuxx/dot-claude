@@ -187,8 +187,8 @@ echo ""
 script_dir="$(dirname "$0")"
 
 if [[ "$has_conflicts" == true ]]; then
-    echo "Both local and remote have changes. You must choose one direction."
-    echo "  [1] Pull from remote (overwrites your local changes)"
+    echo "Both local and remote have changes."
+    echo "  [1] Pull, choosing merge, local or remote for each conflicting file"
     echo "  [2] Push to remote   (overwrites remote with your local changes)"
     echo "  [3] Do nothing (default)"
     echo "  [D] Diff the conflicting files (- remote, + local)"

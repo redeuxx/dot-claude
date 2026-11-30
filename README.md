@@ -80,7 +80,7 @@ By default only counts are shown. Pass `-Verbose` / `--verbose` to list each cha
 bash claude-sync-pull.sh [--force]
 ```
 
-Fetches the latest commits and copies the synced files into `~/.claude`. Files in `~/.claude` that no longer exist in the repo are removed, making pull a true mirror. If both local and remote have changed the same file since the last sync, you will be asked which version wins.
+Fetches the latest commits and copies the synced files into `~/.claude`. Files in `~/.claude` that no longer exist in the repo are removed, making pull a true mirror. If both local and remote have changed the same file since the last sync, you choose for each such file whether to merge, keep yours or take the remote's (see [Conflict Resolution](#conflict-resolution)).
 
 Use `-Force` / `--force` to re-copy all files even when the remote commit matches the last sync (useful if files are missing from `~/.claude` without any new commits).
 
@@ -130,18 +130,21 @@ Files in the repo that fall outside the allowlist (e.g. left over from older ver
 
 ## Conflict Resolution
 
-Conflicts are detected using the `lastSyncCommit` recorded after each successful push or pull. If a file changed both locally and on the remote since that commit, you are prompted:
+Conflicts are detected using the `lastSyncCommit` recorded after each successful push or pull. If a file changed both locally and on the remote since that commit, pull asks about each such file in turn:
 
 ```
-CONFLICT: The following files changed both locally and remotely:
-  [1] settings.json
+CONFLICT: 2 file(s) changed both locally and remotely.
 
-Which version wins? [L]ocal / [R]emote / [D]iff:
+[1/2] CLAUDE.md
+[M]erge / [L]ocal / [R]emote / [D]iff:
 ```
 
-Choosing **Diff** shows the remote (-) vs local (+) diff of a file (you pick the number when several conflict), then asks again. The `claude-sync` menu offers the same **[D]** option, showing every conflicting file before you pick pull or push.  
-Choosing **Local** aborts the pull and leaves your files untouched. Run push to upload your version.  
-Choosing **Remote** overwrites your local files with the repo version.
+- **Merge** combines both sides' changes against the version from the last sync (a three-way merge). It only succeeds when the two sides changed different lines. When they touched the same lines, or the file is binary or was deleted on one side, you are asked to pick Local or Remote instead. No conflict markers are ever written.
+- **Local** keeps your version of that file.
+- **Remote** replaces your version with the repo's.
+- **Diff** shows the remote (-) vs local (+) diff of that file, then asks again.
+
+The rest of the pull then goes ahead. Files kept as local or merged now differ from the remote, so pull offers to push them at the end. The `claude-sync` menu also has a **[D]** option that shows the diff of every conflicting file before you choose pull or push.
 
 ## Plugins
 

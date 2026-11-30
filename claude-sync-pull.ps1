@@ -55,26 +55,26 @@ if ($remoteHead -eq $lastSync -and -not $Force) {
     exit 0
 }
 
+# Merged copies wait here until they are written to .claude; holds copies of
+# synced files, so it is always removed
+$mergeTmp = Join-Path ([IO.Path]::GetTempPath()) ("claude-sync-merge-" + [guid]::NewGuid().ToString('N'))
+try {
+
 # CONFLICT DETECTION
 
-$winner = 'remote'  # default: remote wins unless user overrides
+# .claude-relative path -> 'local', 'remote' or merged copy path
+$resolutions = @{}
 
 if ($null -ne $lastSync -and (Test-Path $claudeDir)) {
     Write-Host "Checking for conflicts..."
     $conflictInfo = Test-ConflictExists $claudeDir $repoDir $syncDir $lastSync $filter
 
-    if ($conflictInfo.HasConflict) {
-        $winner = Select-ConflictWinner $conflictInfo.ConflictFiles $claudeDir $repoDir $syncDir
-        if ($winner -eq 'local') {
-            Write-Host ""
-            Write-Host "Keeping local changes. Run claude-sync-push.ps1 to upload them."
-            exit 0
-        }
-        Write-Host "Remote wins. Proceeding with pull..."
-    } elseif ($conflictInfo.LocalChanged.Count -gt 0) {
+    # Local-only changes are overwritten by pull, so confirm those first
+    $localOnly = @($conflictInfo.LocalChanged | Where-Object { $conflictInfo.ConflictFiles -notcontains $_ })
+    if ($localOnly.Count -gt 0) {
         Write-Host ""
         Write-Host "You have local changes that have not been pushed:"
-        foreach ($f in $conflictInfo.LocalChanged) {
+        foreach ($f in $localOnly) {
             Write-Host "  $f"
         }
         Write-Host ""
@@ -83,7 +83,12 @@ if ($null -ne $lastSync -and (Test-Path $claudeDir)) {
             exit 0
         }
     }
+
+    if ($conflictInfo.HasConflict) {
+        $resolutions = Resolve-ConflictFiles @($conflictInfo.ConflictFiles) $claudeDir $repoDir $syncDir $lastSync $mergeTmp
+    }
 }
+$keep = @($resolutions.Keys | Where-Object { $resolutions[$_] -ne 'remote' })
 
 # OVERWRITE PROTECTION (first sync or user hasn't been asked yet)
 
@@ -106,19 +111,31 @@ if (Test-Path $claudeDir) {
 try {
     Invoke-Git $repoDir @('merge', '--ff-only', 'FETCH_HEAD') | Out-Null
 } catch {
-    # Fast-forward failed (diverged history) - reset hard since user chose remote
+    # Fast-forward failed (diverged history) - reset hard; the repo is only a
+    # mirror, and kept or merged files are pushed from .claude afterwards
     Write-Host "Fast-forward merge not possible; resetting to remote HEAD..."
     Invoke-Git $repoDir @('reset', '--hard', 'FETCH_HEAD') | Out-Null
 }
 
 # COPY REPO -> .CLAUDE
 
-$copied  = Copy-RepoToClaude       $syncDir $claudeDir $filter
-$deleted = Remove-StaleClaudeFiles $claudeDir $syncDir $filter
+$copied  = Copy-RepoToClaude       $syncDir $claudeDir $filter $keep
+$deleted = Remove-StaleClaudeFiles $claudeDir $syncDir $filter $keep
+
+# Files resolved as local stay untouched; merged ones get the merged copy
+foreach ($rel in $keep) {
+    if ($resolutions[$rel] -eq 'local') { continue }
+    $dest = Join-Path $claudeDir ($rel.Replace('/', '\'))
+    New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+    Copy-Item -LiteralPath $resolutions[$rel] -Destination $dest -Force
+}
 
 Write-Host "Pulled   : $($copied.Count) file(s) to $claudeDir."
 if ($deleted.Count -gt 0) {
     Write-Host "Removed  : $($deleted.Count) stale file(s) from $claudeDir."
+}
+if ($keep.Count -gt 0) {
+    Write-Host "Kept     : $($keep.Count) conflicting file(s) as local or merged."
 }
 
 # UPDATE CONFIG
@@ -127,8 +144,23 @@ $config.lastSyncCommit = $remoteHead
 $config.lastSyncTime   = (Get-Date -Format 'o')
 Save-SyncConfig $config
 
+} finally {
+    Remove-Item -LiteralPath $mergeTmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # PLUGINS
 
 Sync-PluginsAfterPull $claudeDir $syncDir
 
 Write-Host "Pull complete."
+
+# Kept and merged files now differ from the remote; until pushed, other
+# machines do not get them
+if ($keep.Count -gt 0) {
+    Write-Host ""
+    if (Confirm-Prompt "Push the $($keep.Count) kept or merged file(s) now?" $true) {
+        & "$PSScriptRoot\claude-sync-push.ps1"
+    } else {
+        Write-Host "Run claude-sync-push.ps1 later to upload them."
+    }
+}

@@ -62,24 +62,28 @@ fi
 
 # CONFLICT DETECTION
 
-winner="remote"
+# Merged copies wait here until they are written to .claude; holds copies of
+# synced files, so it is always removed
+merge_tmp=$(mktemp -d)
+trap 'rm -rf "$merge_tmp"' EXIT
+
+_CS_KEEP=()
+_CS_MERGED_FROM=()
+_CS_MERGED_TO=()
 
 if [[ -n "$last_sync" && -d "$claude_dir" ]]; then
     echo "Checking for conflicts..."
     test_conflict_exists "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync"
 
-    if [[ "$_CS_HAS_CONFLICT" == true ]]; then
-        winner=$(select_conflict_winner "$claude_dir" "$repo_dir" "$sync_dir" "${_CS_CONFLICT_FILES[@]+"${_CS_CONFLICT_FILES[@]}"}")
-        if [[ "$winner" == local ]]; then
-            echo ""
-            echo "Keeping local changes. Run claude-sync-push.sh to upload them."
-            exit 0
-        fi
-        echo "Remote wins. Proceeding with pull..."
-    elif [[ ${#_CS_LOCAL_CHANGED[@]} -gt 0 ]]; then
+    # Local-only changes are overwritten by pull, so confirm those first
+    local_only=()
+    for f in "${_CS_LOCAL_CHANGED[@]+"${_CS_LOCAL_CHANGED[@]}"}"; do
+        _in_list "$f" "${_CS_CONFLICT_FILES[@]+"${_CS_CONFLICT_FILES[@]}"}" || local_only+=("$f")
+    done
+    if [[ ${#local_only[@]} -gt 0 ]]; then
         echo ""
         echo "You have local changes that have not been pushed:"
-        for f in "${_CS_LOCAL_CHANGED[@]}"; do
+        for f in "${local_only[@]}"; do
             echo "  $f"
         done
         echo ""
@@ -87,6 +91,10 @@ if [[ -n "$last_sync" && -d "$claude_dir" ]]; then
             echo "Aborted. Run claude-sync-push.sh to upload your local changes first."
             exit 0
         fi
+    fi
+
+    if [[ "$_CS_HAS_CONFLICT" == true ]]; then
+        resolve_conflict_files "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync" "$merge_tmp" "${_CS_CONFLICT_FILES[@]}"
     fi
 fi
 
@@ -108,7 +116,8 @@ fi
 # MERGE REPO TO REMOTE HEAD
 
 if ! invoke_git "$repo_dir" merge --ff-only FETCH_HEAD > /dev/null 2>&1; then
-    # Fast-forward failed (diverged history) - reset hard since user chose remote.
+    # Fast-forward failed (diverged history) - reset hard; the repo is only a
+    # mirror, and kept or merged files are pushed from .claude afterwards.
     echo "Fast-forward merge not possible; resetting to remote HEAD..."
     invoke_git "$repo_dir" reset --hard FETCH_HEAD > /dev/null
 fi
@@ -118,16 +127,25 @@ fi
 copied=()
 while IFS= read -r line; do
     [[ -n "$line" ]] && copied+=("$line")
-done < <(copy_repo_to_claude "$sync_dir" "$claude_dir")
+done < <(copy_repo_to_claude "$sync_dir" "$claude_dir" "${_CS_KEEP[@]+"${_CS_KEEP[@]}"}")
 
 deleted=()
 while IFS= read -r line; do
     [[ -n "$line" ]] && deleted+=("$line")
-done < <(remove_stale_claude_files "$claude_dir" "$sync_dir")
+done < <(remove_stale_claude_files "$claude_dir" "$sync_dir" "${_CS_KEEP[@]+"${_CS_KEEP[@]}"}")
+
+# Files resolved as local stay untouched; merged ones get the merged copy
+for ((i = 0; i < ${#_CS_MERGED_TO[@]}; i++)); do
+    mkdir -p "$(dirname "$claude_dir/${_CS_MERGED_TO[$i]}")"
+    cp -f "${_CS_MERGED_FROM[$i]}" "$claude_dir/${_CS_MERGED_TO[$i]}"
+done
 
 echo "Pulled   : ${#copied[@]} file(s) to $claude_dir."
 if [[ ${#deleted[@]} -gt 0 ]]; then
     echo "Removed  : ${#deleted[@]} stale file(s) from $claude_dir."
+fi
+if [[ ${#_CS_KEEP[@]} -gt 0 ]]; then
+    echo "Kept     : ${#_CS_KEEP[@]} conflicting file(s) as local or merged."
 fi
 
 # UPDATE CONFIG
@@ -142,3 +160,14 @@ save_sync_config "$config"
 sync_plugins_after_pull "$claude_dir" "$sync_dir"
 
 echo "Pull complete."
+
+# Kept and merged files now differ from the remote; until pushed, other
+# machines do not get them
+if [[ ${#_CS_KEEP[@]} -gt 0 ]]; then
+    echo ""
+    if confirm_prompt "Push the ${#_CS_KEEP[@]} kept or merged file(s) now?" true; then
+        bash "$(dirname "$0")/claude-sync-push.sh"
+    else
+        echo "Run claude-sync-push.sh later to upload them."
+    fi
+fi

@@ -184,8 +184,8 @@ Write-Host ""
 # ACTION PROMPTS
 
 if ($hasConflicts) {
-    Write-Host "Both local and remote have changes. You must choose one direction."
-    Write-Host "  [1] Pull from remote (overwrites your local changes)"
+    Write-Host "Both local and remote have changes."
+    Write-Host "  [1] Pull, choosing merge, local or remote for each conflicting file"
     Write-Host "  [2] Push to remote   (overwrites remote with your local changes)"
     Write-Host "  [3] Do nothing (default)"
     Write-Host "  [D] Diff the conflicting files (- remote, + local)"

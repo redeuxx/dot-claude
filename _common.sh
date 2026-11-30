@@ -176,14 +176,27 @@ copy_claude_to_repo() {
     done < <(find "$claude_dir" -type f -print0)
 }
 
+# Returns 0 if $1 equals any of the remaining args.
+_in_list() {
+    local needle="$1" item
+    shift
+    for item in "$@"; do
+        [[ "$item" == "$needle" ]] && return 0
+    done
+    return 1
+}
+
 # Copies files from repo_dir to claude_dir, printing each relative path to stdout.
+# Extra args: .claude-relative paths to leave alone (conflicts kept or merged).
 copy_repo_to_claude() {
     local repo_dir="$1"
     local claude_dir="$2"
+    shift 2
 
     while IFS= read -r -d '' full_path; do
         local rel_path="${full_path#"$repo_dir/"}"
         is_synced "$rel_path" || continue
+        _in_list "$rel_path" "$@" && continue
         local dest="$claude_dir/$rel_path"
         mkdir -p "$(dirname "$dest")"
         cp -f "$full_path" "$dest"
@@ -207,13 +220,16 @@ remove_stale_repo_files() {
 }
 
 # Removes files in claude_dir that no longer exist in sync_dir, printing each path.
+# Extra args: .claude-relative paths to leave alone (conflicts kept or merged).
 remove_stale_claude_files() {
     local claude_dir="$1"
     local sync_dir="$2"
+    shift 2
 
     while IFS= read -r -d '' full_path; do
         local rel_path="${full_path#"$claude_dir/"}"
         is_synced "$rel_path" || continue
+        _in_list "$rel_path" "$@" && continue
         if [[ ! -f "$sync_dir/$rel_path" ]]; then
             rm -f "$full_path"
             echo "$rel_path"
@@ -505,45 +521,104 @@ show_conflict_diff() {
     ) >/dev/tty
 }
 
-# Args: claude_dir repo_dir sync_dir conflict_file...
-# Prints "local" or "remote" to stdout. All prompts go to /dev/tty.
-select_conflict_winner() {
-    local claude_dir="$1" repo_dir="$2" sync_dir="$3"
-    shift 3
-    printf '\n' >/dev/tty
-    printf 'CONFLICT: The following files changed both locally and remotely:\n' >/dev/tty
-    local i=1 f
-    for f in "$@"; do
-        printf '  [%d] %s\n' "$i" "$f" >/dev/tty
-        i=$((i + 1))
+# Three-way merges one conflicting repo-relative file (base = base_commit,
+# remote = FETCH_HEAD, local = .claude) into tmp_dir/merged/<repo_rel>. Base and
+# remote are checked out with the repo's filters, so line endings match what
+# pull copies. Returns 0 on a clean merge, else prints why not and returns 1.
+# Args: claude_dir repo_dir sync_dir repo_rel base_commit tmp_dir
+merge_conflict_file() {
+    local claude_dir="$1" repo_dir="$2" sync_dir="$3" repo_rel="$4" base_commit="$5" tmp_dir="$6"
+    local claude_rel rc=0
+    claude_rel=$(to_claude_rel "$repo_rel" "$(get_subdir_prefix "$repo_dir" "$sync_dir")") || return 1
+    if [[ ! -f "$claude_dir/$claude_rel" ]]; then
+        echo "deleted locally"
+        return 1
+    fi
+    mkdir -p "$tmp_dir/base" "$tmp_dir/remote" "$tmp_dir/merged"
+    if ! git -C "$repo_dir" --work-tree="$tmp_dir/remote" restore --source=FETCH_HEAD -- "$repo_rel" 2>/dev/null; then
+        echo "deleted remotely"
+        return 1
+    fi
+    if ! git -C "$repo_dir" --work-tree="$tmp_dir/base" restore --source="$base_commit" -- "$repo_rel" 2>/dev/null; then
+        # New on both sides: merge against an empty base
+        mkdir -p "$(dirname "$tmp_dir/base/$repo_rel")"
+        : > "$tmp_dir/base/$repo_rel"
+    fi
+    mkdir -p "$(dirname "$tmp_dir/merged/$repo_rel")"
+    local merged="$tmp_dir/merged/$repo_rel" crlf=false f
+    cp "$claude_dir/$claude_rel" "$merged"
+    # Merge with LF endings so a CRLF vs LF difference is not a conflict, then
+    # give the result CRLF again if the local copy used it
+    LC_ALL=C grep -q $'\r$' "$merged" && crlf=true
+    for f in "$tmp_dir/base/$repo_rel" "$tmp_dir/remote/$repo_rel" "$merged"; do
+        LC_ALL=C sed $'s/\r$//' "$f" > "$f.lf" && mv -f "$f.lf" "$f"
     done
-    printf '\n' >/dev/tty
-    while true; do
-        local response pick
-        read -r -p "Which version wins? [L]ocal / [R]emote / [D]iff " response </dev/tty
-        if [[ "$response" =~ ^[Ll] ]]; then
-            echo "local"
-            return 0
-        fi
-        if [[ "$response" =~ ^[Rr] ]]; then
-            echo "remote"
-            return 0
-        fi
-        if [[ "$response" =~ ^[Dd] ]]; then
-            pick=1
-            if [[ $# -gt 1 ]]; then
-                read -r -p "Diff which file? [1-$#] " pick </dev/tty
-            fi
-            # No leading zero (bash would read it as octal), at most 4 digits (no overflow)
-            if [[ "$pick" =~ ^[1-9][0-9]{0,3}$ ]] && (( pick <= $# )); then
-                show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "${!pick}"
+    git merge-file -q "$merged" "$tmp_dir/base/$repo_rel" "$tmp_dir/remote/$repo_rel" 2>/dev/null || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        if [[ "$crlf" == true ]]; then
+            # A last line without a newline gets no CR either
+            if [[ -n "$(tail -c 1 "$merged")" ]]; then
+                LC_ALL=C sed $'$!s/$/\r/' "$merged" > "$merged.crlf"
             else
-                printf 'Please enter a number from 1 to %d.\n' "$#" >/dev/tty
+                LC_ALL=C sed $'s/$/\r/' "$merged" > "$merged.crlf"
             fi
-            printf '\n' >/dev/tty
-            continue
+            mv -f "$merged.crlf" "$merged"
         fi
-        printf 'Please enter L, R or D.\n' >/dev/tty
+        return 0
+    elif [[ $rc -lt 128 ]]; then
+        echo "both sides changed the same lines"
+    else
+        echo "binary or unreadable file"
+    fi
+    return 1
+}
+
+# Asks file by file how to resolve each conflict. All prompts use /dev/tty.
+# Sets globals (.claude-relative paths):
+#   _CS_KEEP        - conflicts resolved as local or merged (pull leaves them alone)
+#   _CS_MERGED_FROM - merged copies, written over _CS_MERGED_TO after the pull
+#   _CS_MERGED_TO
+# Args: claude_dir repo_dir sync_dir base_commit tmp_dir conflict_file...
+resolve_conflict_files() {
+    local claude_dir="$1" repo_dir="$2" sync_dir="$3" base_commit="$4" tmp_dir="$5"
+    shift 5
+    local prefix i=1 repo_rel claude_rel response reason
+    prefix=$(get_subdir_prefix "$repo_dir" "$sync_dir")
+    _CS_KEEP=()
+    _CS_MERGED_FROM=()
+    _CS_MERGED_TO=()
+    printf '\nCONFLICT: %d file(s) changed both locally and remotely.\n' "$#" >/dev/tty
+    for repo_rel in "$@"; do
+        claude_rel=$(to_claude_rel "$repo_rel" "$prefix") || continue
+        printf '\n[%d/%d] %s\n' "$i" "$#" "$repo_rel" >/dev/tty
+        i=$((i + 1))
+        while true; do
+            # No input left (EOF): stop rather than loop forever
+            if ! read -r -p "[M]erge / [L]ocal / [R]emote / [D]iff " response </dev/tty; then
+                echo "No input for conflict resolution; nothing was changed." >&2
+                exit 1
+            fi
+            if [[ "$response" =~ ^[Ll] ]]; then
+                _CS_KEEP+=("$claude_rel")
+                break
+            elif [[ "$response" =~ ^[Rr] ]]; then
+                break
+            elif [[ "$response" =~ ^[Dd] ]]; then
+                show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$repo_rel"
+                printf '\n' >/dev/tty
+            elif [[ "$response" =~ ^[Mm] ]]; then
+                if reason=$(merge_conflict_file "$claude_dir" "$repo_dir" "$sync_dir" "$repo_rel" "$base_commit" "$tmp_dir"); then
+                    printf 'Merged cleanly.\n' >/dev/tty
+                    _CS_KEEP+=("$claude_rel")
+                    _CS_MERGED_FROM+=("$tmp_dir/merged/$repo_rel")
+                    _CS_MERGED_TO+=("$claude_rel")
+                    break
+                fi
+                printf 'Cannot merge automatically (%s). Choose L or R.\n' "$reason" >/dev/tty
+            else
+                printf 'Please enter M, L, R or D.\n' >/dev/tty
+            fi
+        done
     done
 }
 
