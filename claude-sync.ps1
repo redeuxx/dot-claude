@@ -31,7 +31,8 @@ Show-ScriptUpdateNotice $PSScriptRoot
 
 $config = Load-SyncConfig
 if ($null -eq $config) {
-    Write-Host "Not initialized. Run claude-sync-init.ps1 first."
+    Write-Host "Not set up on this machine yet."
+    if (Confirm-Prompt "Run setup (claude-sync-init.ps1) now?") { & "$PSScriptRoot\claude-sync-init.ps1" }
     exit 0
 }
 
@@ -139,6 +140,8 @@ if ($null -eq $lastSync -or $lastSync -eq '') {
 
 # PLUGIN STATUS
 
+$pluginAsk  = @()
+$pluginPush = @()
 $pluginRef = if ($fetchOk) { 'FETCH_HEAD' } else { 'HEAD' }
 $remotePluginsText = $null
 try {
@@ -182,14 +185,13 @@ if ($localChanged.Count -gt 0 -and $remoteChanged.Count -gt 0) {
     }
 }
 
-if (-not $Verbose) {
-    Write-Host "Tip: run with -Verbose to list changed files."
-}
 Write-Host ""
 
 # SKILLS
 
-if ($Skills) {
+# Lists the synced skills and, when fully in sync, offers to delete some and
+# push. Ends the script.
+function Invoke-SkillsMenu {
     $skillsDir = Join-Path $claudeDir 'skills'
     $dirs = @(Get-ChildItem -LiteralPath $skillsDir -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name)
     # A folder counts as synced when the sync filter takes files inside it
@@ -249,62 +251,74 @@ if ($Skills) {
     exit 0
 }
 
-# ACTION PROMPTS
+if ($Skills) { Invoke-SkillsMenu }
 
-if ($hasConflicts) {
-    # Shown again after a diff, which can scroll the menu out of view
-    while ($true) {
+# MENU
+
+# Only what is possible now is offered; the numbers stay fixed so an option
+# never changes meaning between runs. Pull and push need the remote. Plugin
+# differences count too: pull asks about the shared list's, push sends ours.
+$canPull = $fetchOk -and ($remoteChanged.Count -gt 0 -or $pluginAsk.Count -gt 0)
+$canPush = $fetchOk -and ($localChanged.Count -gt 0 -or $pluginPush.Count -gt 0)
+$anyChange = $remoteChanged.Count -gt 0 -or $localChanged.Count -gt 0 -or $pluginAsk.Count -gt 0 -or $pluginPush.Count -gt 0
+
+# Shown again after a diff or a file list, which can scroll it out of view
+while ($true) {
+    if ($hasConflicts) {
         Write-Host "Both local and remote changed:"
         foreach ($f in $conflicts) { Write-Host "  $f" }
         Write-Host ""
-        Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push"
-        Write-Host "  [2] Pull only (your local changes are kept for a later push)"
-        Write-Host "  [3] Push only (overwrites remote with your local changes)"
-        Write-Host "  [4] Do nothing (default)"
-        Write-Host "  [D] Diff the conflicting files (- remote, + local)"
-        # "$()" turns $null (no input left) into '', which means do nothing
-        $choice = "$(Read-Host "Choice [4]")"
-        if ($choice.Trim() -match '^[Dd]$') {
-            foreach ($f in $conflicts) { Show-ConflictDiff $claudeDir $repoDir $syncDir $f }
-            Write-Host ""
-            continue
-        }
-        switch ($choice.Trim()) {
-            '1' {
-                & "$PSScriptRoot\claude-sync-pull.ps1"
-                & "$PSScriptRoot\claude-sync-push.ps1"
-            }
-            '2' { & "$PSScriptRoot\claude-sync-pull.ps1" }
-            '3' { & "$PSScriptRoot\claude-sync-push.ps1" -Overwrite }
-            default { Write-Host "No action taken." }
-        }
+    }
+    Write-Host "What next?"
+    if ($canPull -and $canPush) {
+        if ($hasConflicts) { Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push" }
+        else { Write-Host "  [1] Pull, then push" }
+    }
+    if ($canPull) {
+        if ($canPush) { Write-Host "  [2] Pull only (your local changes are kept for a later push)" }
+        else { Write-Host "  [2] Pull" }
+    }
+    if ($canPush) {
+        if ($remoteChanged.Count -gt 0) { Write-Host "  [3] Push only (overwrites the remote's changes made on other machines)" }
+        elseif ($canPull) { Write-Host "  [3] Push only" }
+        else { Write-Host "  [3] Push" }
+    }
+    if ($hasConflicts) { Write-Host "  [D] Diff the conflicting files (- remote, + local)" }
+    if ($anyChange) { Write-Host "  [L] List the changed files" }
+    Write-Host "  [S] Skills: list them, delete when in sync"
+    Write-Host "  [Q] Quit (default)"
+    # "$()" turns $null (no input left) into '', which means quit
+    $choice = "$(Read-Host "Choice [Q]")".Trim().ToUpperInvariant()
+    Write-Host ""
+    if ($choice -eq '' -or $choice -eq 'Q') { Write-Host "No action taken."; break }
+    if ($choice -eq '1' -and $canPull -and $canPush) {
+        & "$PSScriptRoot\claude-sync-pull.ps1"
+        & "$PSScriptRoot\claude-sync-push.ps1"
         break
     }
-} elseif ($remoteChanged.Count -gt 0 -and $localChanged.Count -gt 0) {
-    # Non-conflicting changes on both sides - pull first is the safe order
-    Write-Host "Remote and local both have changes (no file conflicts)."
-    Write-Host "  [1] Pull from remote first, then push local changes"
-    Write-Host "  [2] Pull only (your local changes are kept for a later push)"
-    Write-Host "  [3] Push only (overwrites the remote's changes made on other machines)"
-    Write-Host "  [4] Do nothing (default)"
-    $choice = "$(Read-Host "Choice [4]")"
-    switch ($choice.Trim()) {
-        '1' {
-            & "$PSScriptRoot\claude-sync-pull.ps1"
-            & "$PSScriptRoot\claude-sync-push.ps1"
+    if ($choice -eq '2' -and $canPull) { & "$PSScriptRoot\claude-sync-pull.ps1"; break }
+    if ($choice -eq '3' -and $canPush) {
+        # The user picked the option that says it overwrites; otherwise push
+        # asks itself when the remote turns out to be ahead
+        if ($remoteChanged.Count -gt 0) { & "$PSScriptRoot\claude-sync-push.ps1" -Overwrite }
+        else { & "$PSScriptRoot\claude-sync-push.ps1" }
+        break
+    }
+    if ($choice -eq 'D' -and $hasConflicts) {
+        foreach ($f in $conflicts) { Show-ConflictDiff $claudeDir $repoDir $syncDir $f }
+        Write-Host ""
+        continue
+    }
+    if ($choice -eq 'L' -and $anyChange) {
+        foreach ($f in $remoteChanged) { Write-Host "  [remote] $f" }
+        foreach ($f in $localChanged) { Write-Host "  [local]  $f" }
+        foreach ($d in @($pluginAsk) + @($pluginPush)) {
+            Write-Host "  [plugin] $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
         }
-        '2' { & "$PSScriptRoot\claude-sync-pull.ps1" }
-        '3' { & "$PSScriptRoot\claude-sync-push.ps1" -Overwrite }
-        default { Write-Host "No action taken." }
+        Write-Host ""
+        continue
     }
-} elseif ($remoteChanged.Count -gt 0) {
-    $answer = "$(Read-Host "Pull $($remoteChanged.Count) remote change(s) now? [y/N]")"
-    if ($answer.Trim() -match '^[Yy]') {
-        & "$PSScriptRoot\claude-sync-pull.ps1"
-    }
-} elseif ($localChanged.Count -gt 0) {
-    $answer = "$(Read-Host "Push $($localChanged.Count) local change(s) now? [y/N]")"
-    if ($answer.Trim() -match '^[Yy]') {
-        & "$PSScriptRoot\claude-sync-push.ps1"
-    }
+    if ($choice -eq 'S') { Invoke-SkillsMenu }
+    Write-Host "Please choose one of the listed options."
+    Write-Host ""
 }

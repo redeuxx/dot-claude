@@ -56,19 +56,32 @@ Re-running init on a machine that is already configured will prompt before overw
 
 ```powershell
 # Windows
-.\claude-sync.ps1 [-Verbose]
+.\claude-sync.ps1 [-Verbose] [-Skills]
 ```
 
 ```bash
 # Linux / macOS
-bash claude-sync.sh [--verbose|-v]
+bash claude-sync.sh [--verbose|-v] [--skills]
 ```
 
-The everyday command. Reports whether there are local changes to push or remote changes to pull since the last sync, plus plugin differences, and highlights any conflicts. It then offers to pull, push or both (the default answer does nothing), so you rarely need to call pull or push directly.
+The everyday command. Reports whether there are local changes to push or remote changes to pull since the last sync, plus plugin differences, and highlights any conflicts. It then shows a menu with what is possible right now, so you rarely need to call pull or push directly:
 
-By default only counts are shown. Pass `-Verbose` / `--verbose` to list each changed file.
+```
+What next?
+  [1] Pull, then push
+  [2] Pull only (your local changes are kept for a later push)
+  [3] Push only (overwrites the remote's changes made on other machines)
+  [D] Diff the conflicting files (- remote, + local)
+  [L] List the changed files
+  [S] Skills: list them, delete when in sync
+  [Q] Quit (default)
+```
 
-Pass `-Skills` / `--skills` to list the synced skills (and the skill folders that are never synced). When this machine is fully in sync with the remote (no local or remote changes, so no conflicts), you can pick skills to delete:
+Options that do not apply are left out, and the numbers never change meaning: [1] needs changes on both sides, [2] remote changes (files or shared plugins), [3] local changes, [D] conflicts, [L] any change. Pull and push are offered only when the remote can be reached. [D] and [L] show the menu again afterwards. On a machine that is not set up yet, it offers to run init.
+
+By default only counts are shown. Pass `-Verbose` / `--verbose` to list each changed file, or choose [L].
+
+The skills menu ([S], or `-Skills` / `--skills` to go straight to it) lists the synced skills (and the skill folders that are never synced). When this machine is fully in sync with the remote (no local or remote changes, so no conflicts), you can pick skills to delete:
 
 ```
 Synced skills:

@@ -27,7 +27,9 @@ done
 # LOAD CONFIG
 
 if ! config=$(load_sync_config 2>/dev/null); then
-    echo "Not initialized. Run claude-sync-init.sh first."
+    echo "Not set up on this machine yet."
+    read -r -p "Run setup (claude-sync-init.sh) now? [y/N] " answer || answer=N
+    [[ "$answer" =~ ^[Yy] ]] && bash "$(dirname "$0")/claude-sync-init.sh"
     exit 0
 fi
 
@@ -137,6 +139,7 @@ fi
 
 # PLUGIN STATUS
 
+plugin_ask=() plugin_push=()
 plugin_ref=HEAD
 [[ "$fetch_ok" == true ]] && plugin_ref=FETCH_HEAD
 if ! remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "$repo_dir" "$sync_dir")$PLUGINS_FILE" 2>/dev/null); then
@@ -182,15 +185,15 @@ if [[ ${#local_changed[@]} -gt 0 && ${#remote_changed[@]} -gt 0 ]]; then
     fi
 fi
 
-if [[ "$verbose" == false ]]; then
-    echo "Tip: run with --verbose to list changed files."
-fi
 echo ""
 
 # SKILLS
 
-if [[ "$skills" == true ]]; then
-    synced=() not_synced=()
+# Lists the synced skills and, when fully in sync, offers to delete some and
+# push. Ends the script.
+skills_menu() {
+    local synced=() not_synced=() path name list i remote_head answer p ok confirm target
+    local -a picks chosen
     while IFS= read -r -d '' path; do
         [[ -d "$path" ]] || continue
         name="${path##*/}"
@@ -255,59 +258,96 @@ if [[ "$skills" == true ]]; then
         fi
         echo "Deleted  : $name"
     done
-    bash "$(dirname "$0")/claude-sync-push.sh" || true
+    bash "$script_dir/claude-sync-push.sh" || true
     if [[ "$(load_sync_config | jq -r '.lastSyncCommit // ""')" == "$last_sync" ]]; then
         echo "The push did not complete; the deletion stays here and goes up with your next push."
     fi
     exit 0
-fi
-
-# ACTION PROMPTS
+}
 
 script_dir="$(dirname "$0")"
 
-if [[ "$has_conflicts" == true ]]; then
-    # Shown again after a diff, which can scroll the menu out of view
-    while true; do
+[[ "$skills" == true ]] && skills_menu
+
+# MENU
+
+# Only what is possible now is offered; the numbers stay fixed so an option
+# never changes meaning between runs. Pull and push need the remote. Plugin
+# differences count too: pull asks about the shared list's, push sends ours.
+can_pull=false can_push=false any_change=false
+[[ "$fetch_ok" == true && ( ${#remote_changed[@]} -gt 0 || ${#plugin_ask[@]} -gt 0 ) ]] && can_pull=true
+[[ "$fetch_ok" == true && ( ${#local_changed[@]} -gt 0 || ${#plugin_push[@]} -gt 0 ) ]] && can_push=true
+[[ ${#remote_changed[@]} -gt 0 || ${#local_changed[@]} -gt 0 || ${#plugin_ask[@]} -gt 0 || ${#plugin_push[@]} -gt 0 ]] && any_change=true
+
+# Shown again after a diff or a file list, which can scroll it out of view
+while true; do
+    if [[ "$has_conflicts" == true ]]; then
         echo "Both local and remote changed:"
         for f in "${conflicts[@]}"; do echo "  $f"; done
         echo ""
-        echo "  [1] Pull (merge, local or remote for each conflicting file), then push"
-        echo "  [2] Pull only (your local changes are kept for a later push)"
-        echo "  [3] Push only (overwrites remote with your local changes)"
-        echo "  [4] Do nothing (default)"
-        echo "  [D] Diff the conflicting files (- remote, + local)"
-        # No input left (EOF) means do nothing
-        read -r -p "Choice [4]: " choice || choice=4
-        case "${choice:-4}" in
-            [Dd])
-                for f in "${conflicts[@]}"; do show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$f"; done
-                echo ""
-                continue ;;
-            1) bash "$script_dir/claude-sync-pull.sh" && bash "$script_dir/claude-sync-push.sh" ;;
-            2) bash "$script_dir/claude-sync-pull.sh" ;;
-            3) bash "$script_dir/claude-sync-push.sh" --overwrite ;;
-            *) echo "No action taken." ;;
-        esac
-        break
-    done
-elif [[ ${#remote_changed[@]} -gt 0 && ${#local_changed[@]} -gt 0 ]]; then
-    echo "Remote and local both have changes (no file conflicts)."
-    echo "  [1] Pull from remote first, then push local changes"
-    echo "  [2] Pull only (your local changes are kept for a later push)"
-    echo "  [3] Push only (overwrites the remote's changes made on other machines)"
-    echo "  [4] Do nothing (default)"
-    read -r -p "Choice [4]: " choice || choice=4
-    case "${choice:-4}" in
-        1) bash "$script_dir/claude-sync-pull.sh" && bash "$script_dir/claude-sync-push.sh" ;;
-        2) bash "$script_dir/claude-sync-pull.sh" ;;
-        3) bash "$script_dir/claude-sync-push.sh" --overwrite ;;
-        *) echo "No action taken." ;;
+    fi
+    echo "What next?"
+    if [[ "$can_pull" == true && "$can_push" == true ]]; then
+        if [[ "$has_conflicts" == true ]]; then
+            echo "  [1] Pull (merge, local or remote for each conflicting file), then push"
+        else
+            echo "  [1] Pull, then push"
+        fi
+    fi
+    if [[ "$can_pull" == true ]]; then
+        if [[ "$can_push" == true ]]; then echo "  [2] Pull only (your local changes are kept for a later push)"; else echo "  [2] Pull"; fi
+    fi
+    if [[ "$can_push" == true ]]; then
+        if [[ ${#remote_changed[@]} -gt 0 ]]; then
+            echo "  [3] Push only (overwrites the remote's changes made on other machines)"
+        elif [[ "$can_pull" == true ]]; then
+            echo "  [3] Push only"
+        else
+            echo "  [3] Push"
+        fi
+    fi
+    [[ "$has_conflicts" == true ]] && echo "  [D] Diff the conflicting files (- remote, + local)"
+    [[ "$any_change" == true ]] && echo "  [L] List the changed files"
+    echo "  [S] Skills: list them, delete when in sync"
+    echo "  [Q] Quit (default)"
+    # No input left (EOF) means quit
+    read -r -p "Choice [Q]: " choice || choice=Q
+    choice=$(printf '%s' "$choice" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+    echo ""
+    case "$choice" in
+        ''|Q) echo "No action taken."; break ;;
+        1) if [[ "$can_pull" == true && "$can_push" == true ]]; then
+               bash "$script_dir/claude-sync-pull.sh" && bash "$script_dir/claude-sync-push.sh"
+               break
+           fi ;;
+        2) if [[ "$can_pull" == true ]]; then bash "$script_dir/claude-sync-pull.sh"; break; fi ;;
+        3) if [[ "$can_push" == true ]]; then
+               # The user picked the option that says it overwrites; otherwise
+               # push asks itself when the remote turns out to be ahead
+               if [[ ${#remote_changed[@]} -gt 0 ]]; then
+                   bash "$script_dir/claude-sync-push.sh" --overwrite
+               else
+                   bash "$script_dir/claude-sync-push.sh"
+               fi
+               break
+           fi ;;
+        D) if [[ "$has_conflicts" == true ]]; then
+               for f in "${conflicts[@]}"; do show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$f"; done
+               echo ""
+               continue
+           fi ;;
+        L) if [[ "$any_change" == true ]]; then
+               for f in "${remote_changed[@]+"${remote_changed[@]}"}"; do echo "  [remote] $f"; done
+               for f in "${local_changed[@]+"${local_changed[@]}"}"; do echo "  [local]  $f"; done
+               for line in "${plugin_ask[@]+"${plugin_ask[@]}"}" "${plugin_push[@]+"${plugin_push[@]}"}"; do
+                   IFS=$'\t' read -r id rv lv <<< "$line"
+                   echo "  [plugin] $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
+               done
+               echo ""
+               continue
+           fi ;;
+        S) skills_menu ;;
     esac
-elif [[ ${#remote_changed[@]} -gt 0 ]]; then
-    read -r -p "Pull ${#remote_changed[@]} remote change(s) now? [y/N]: " answer || answer=N
-    [[ "${answer:-N}" =~ ^[Yy] ]] && bash "$script_dir/claude-sync-pull.sh"
-elif [[ ${#local_changed[@]} -gt 0 ]]; then
-    read -r -p "Push ${#local_changed[@]} local change(s) now? [y/N]: " answer || answer=N
-    [[ "${answer:-N}" =~ ^[Yy] ]] && bash "$script_dir/claude-sync-push.sh"
-fi
+    echo "Please choose one of the listed options."
+    echo ""
+done
