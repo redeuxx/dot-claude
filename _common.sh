@@ -1067,8 +1067,9 @@ sync_init() {
         echo "Config already exists at $(get_sync_config_path)."
         echo "Re-running init will re-clone the repo and overwrite the current config."
         if ! confirm_prompt "Continue?"; then
+            # Back to the caller, which shows the menu with the current config
             echo "Aborted."
-            exit 0
+            return 0
         fi
     fi
 
@@ -1121,8 +1122,9 @@ sync_init() {
         if confirm_prompt "Delete and re-clone?"; then
             rm -rf "$repo_dir"
         else
+            # Nothing changed yet; the caller shows the menu if a config exists
             echo "Aborted."
-            exit 1
+            return 0
         fi
     fi
 

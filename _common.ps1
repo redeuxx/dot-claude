@@ -1179,8 +1179,9 @@ function Invoke-SyncInit {
         Write-Host "Config already exists at $(Get-SyncConfigPath)."
         Write-Host "Re-running init will re-clone the repo and overwrite the current config."
         if (-not (Confirm-Prompt "Continue?")) {
+            # Back to the caller, which shows the menu with the current config
             Write-Host "Aborted."
-            exit 0
+            return
         }
     }
 
@@ -1228,8 +1229,9 @@ function Invoke-SyncInit {
         if (Confirm-Prompt "Delete and re-clone?") {
             Remove-Item $repoDir -Recurse -Force
         } else {
+            # Nothing changed yet; the caller shows the menu if a config exists
             Write-Host "Aborted."
-            exit 1
+            return
         }
     }
 

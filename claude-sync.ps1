@@ -258,8 +258,25 @@ function Invoke-PushAfterChange {
     }
 }
 
+# Starts the run over, so the status and the menu show what just changed.
+# Only Quit ends the run.
+# Each restart nests one script call, which is fine for an interactive session
+function Restart-Menu {
+    Write-Host ""
+    & "$PSScriptRoot\claude-sync.ps1" -Verbose:$Verbose
+    exit 0
+}
+
+# Runs a pull or push child; a failure is shown and the menu comes back.
+function Invoke-SyncChild {
+    param([Parameter(Mandatory)][hashtable]$Switches)
+    # Out-Host: the child's output is shown, so only the result is returned
+    try { & "$PSScriptRoot\claude-sync.ps1" @Switches | Out-Host; $LASTEXITCODE -eq 0 }
+    catch { Write-Host "Failed: $_"; $false }
+}
+
 # Lists the synced skills and, when fully in sync, offers to delete some and
-# push. Ends the script after a change; otherwise returns to the main menu.
+# push, then starts over at the main menu.
 function Invoke-SkillsMenu {
     $skillsDir = Join-Path $claudeDir 'skills'
     $dirs = @(Get-ChildItem -LiteralPath $skillsDir -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name)
@@ -309,7 +326,7 @@ function Invoke-SkillsMenu {
         Write-Host "Deleted  : $($d.Name)"
     }
     Invoke-PushAfterChange 'deletion'
-    exit 0
+    Restart-Menu
 }
 
 # Writes a plugin state label with no newline: enabled green, disabled red.
@@ -324,8 +341,8 @@ function Write-PluginState {
 
 # Lists this machine's plugins and, when fully in sync with no plugin
 # differences, offers to uninstall, disable or enable some and push the shared
-# list. Other machines are asked about the change on their next pull. Ends the
-# script after a change; otherwise returns to the main menu.
+# list. Other machines are asked about the change on their next pull. Starts
+# over at the main menu after a change.
 function Invoke-PluginsMenu {
     if (-not $pluginKnown) {
         Write-Host "Plugins: the shared plugin list is missing or could not be read; push once to create it."
@@ -396,7 +413,7 @@ function Invoke-PluginsMenu {
     if ($changed -eq 0) { Write-Host "Nothing changed, so nothing to push."; return }
     Invoke-PushAfterChange 'plugin change'
     Write-Host "Plugin changes take effect in new Claude Code sessions."
-    exit 0
+    Restart-Menu
 }
 
 if ($Skills) { Invoke-SkillsMenu; Write-Host "" }
@@ -454,18 +471,17 @@ while ($true) {
     $choice = "$(Read-Host "Choice [Q]")".Trim().ToUpperInvariant()
     Write-Host ""
     if ($choice -eq '' -or $choice -eq 'Q') { Write-Host "No action taken."; break }
+    # A failed or cancelled pull or push also comes back to the menu
     if ($choice -eq '1' -and $canBoth) {
-        & "$PSScriptRoot\claude-sync.ps1" -Pull
-        & "$PSScriptRoot\claude-sync.ps1" -Push
-        break
+        if (Invoke-SyncChild @{ Pull = $true }) { $null = Invoke-SyncChild @{ Push = $true } }
+        Restart-Menu
     }
-    if ($choice -eq '2' -and $canPull) { & "$PSScriptRoot\claude-sync.ps1" -Pull; break }
+    if ($choice -eq '2' -and $canPull) { $null = Invoke-SyncChild @{ Pull = $true }; Restart-Menu }
     if ($choice -eq '3' -and $canPush) {
         # The user picked the option that says it overwrites; otherwise push
         # asks itself when the remote turns out to be ahead
-        if ($remoteChanged.Count -gt 0) { & "$PSScriptRoot\claude-sync.ps1" -Push -Overwrite }
-        else { & "$PSScriptRoot\claude-sync.ps1" -Push }
-        break
+        $null = Invoke-SyncChild @{ Push = $true; Overwrite = ($remoteChanged.Count -gt 0) }
+        Restart-Menu
     }
     if ($choice -eq 'D' -and $hasConflicts) {
         foreach ($f in $conflicts) { Show-ConflictDiff $claudeDir $repoDir $syncDir $f }
@@ -481,7 +497,7 @@ while ($true) {
         Write-Host ""
         continue
     }
-    # The submenus end the run after a change; otherwise they come back here
+    # The submenus start over after a change; otherwise they come back here
     if ($choice -eq 'S') { Invoke-SkillsMenu; Write-Host ""; continue }
     if ($choice -eq 'P') { Invoke-PluginsMenu; Write-Host ""; continue }
     Write-Host "Please choose one of the listed options."

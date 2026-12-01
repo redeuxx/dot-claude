@@ -272,8 +272,15 @@ push_after_change() {
     fi
 }
 
+# Starts the run over, so the status and the menu show what just changed.
+# Only Quit ends the run.
+restart_menu() {
+    echo ""
+    if [[ "$verbose" == true ]]; then exec bash "$0" -v; else exec bash "$0"; fi
+}
+
 # Lists the synced skills and, when fully in sync, offers to delete some and
-# push. Ends the script after a change; otherwise returns to the main menu.
+# push, then starts over at the main menu.
 skills_menu() {
     local synced=() not_synced=() path name why i p confirm target
     local -a chosen
@@ -329,7 +336,7 @@ skills_menu() {
         echo "Deleted  : $name"
     done
     push_after_change deletion
-    exit 0
+    restart_menu
 }
 
 # Prints a plugin state label, on a terminal enabled green and disabled red.
@@ -345,8 +352,8 @@ paint_state() {
 
 # Lists this machine's plugins and, when fully in sync with no plugin
 # differences, offers to uninstall, disable or enable some and push the shared
-# list. Other machines are asked about the change on their next pull. Ends the
-# script after a change; otherwise returns to the main menu.
+# list. Other machines are asked about the change on their next pull. Starts
+# over at the main menu after a change.
 plugins_menu() {
     local ids=() todo=() id i p action verb done_word here confirm changed=0 tty=false
     [[ -t 1 ]] && tty=true
@@ -417,7 +424,7 @@ plugins_menu() {
     [[ $changed -eq 0 ]] && { echo "Nothing changed, so nothing to push."; return 0; }
     push_after_change "plugin change"
     echo "Plugin changes take effect in new Claude Code sessions."
-    exit 0
+    restart_menu
 }
 
 script_dir="$(dirname "$0")"
@@ -494,20 +501,21 @@ while true; do
     echo ""
     case "$choice" in
         ''|Q) echo "No action taken."; break ;;
+        # A failed or cancelled pull or push also comes back to the menu
         1) if [[ "$can_both" == true ]]; then
-               bash "$0" --pull && bash "$0" --push
-               break
+               { bash "$0" --pull && bash "$0" --push; } || true
+               restart_menu
            fi ;;
-        2) if [[ "$can_pull" == true ]]; then bash "$0" --pull; break; fi ;;
+        2) if [[ "$can_pull" == true ]]; then bash "$0" --pull || true; restart_menu; fi ;;
         3) if [[ "$can_push" == true ]]; then
                # The user picked the option that says it overwrites; otherwise
                # push asks itself when the remote turns out to be ahead
                if [[ ${#remote_changed[@]} -gt 0 ]]; then
-                   bash "$0" --push --overwrite
+                   bash "$0" --push --overwrite || true
                else
-                   bash "$0" --push
+                   bash "$0" --push || true
                fi
-               break
+               restart_menu
            fi ;;
         D) if [[ "$has_conflicts" == true ]]; then
                for f in "${conflicts[@]}"; do show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$f"; done
@@ -524,7 +532,7 @@ while true; do
                echo ""
                continue
            fi ;;
-        # The submenus end the run after a change; otherwise they come back here
+        # The submenus start over after a change; otherwise they come back here
         S) skills_menu; echo ""; continue ;;
         P) plugins_menu; echo ""; continue ;;
     esac
