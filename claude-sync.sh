@@ -170,10 +170,7 @@ if [[ ${#local_changed[@]} -gt 0 && ${#remote_changed[@]} -gt 0 ]]; then
     if [[ ${#conflicts[@]} -gt 0 ]]; then
         has_conflicts=true
         echo ""
-        echo "CONFLICTS (${#conflicts[@]} file(s) changed in both local and remote):"
-        if [[ "$verbose" == true ]]; then
-            for f in "${conflicts[@]}"; do echo "  [CONFLICT] $f"; done
-        fi
+        echo "CONFLICTS: ${#conflicts[@]} file(s) changed in both local and remote."
     fi
 fi
 
@@ -187,7 +184,9 @@ echo ""
 script_dir="$(dirname "$0")"
 
 if [[ "$has_conflicts" == true ]]; then
-    echo "Both local and remote have changes."
+    echo "Both local and remote changed:"
+    for f in "${conflicts[@]}"; do echo "  $f"; done
+    echo ""
     echo "  [1] Pull (merge, local or remote for each conflicting file), then push"
     echo "  [2] Pull only (your local changes are kept for a later push)"
     echo "  [3] Push only (overwrites remote with your local changes)"

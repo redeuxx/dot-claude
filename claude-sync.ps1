@@ -173,10 +173,7 @@ if ($localChanged.Count -gt 0 -and $remoteChanged.Count -gt 0) {
     if ($conflicts.Count -gt 0) {
         $hasConflicts = $true
         Write-Host ""
-        Write-Host "CONFLICTS ($($conflicts.Count) file(s) changed in both local and remote):"
-        if ($Verbose) {
-            foreach ($f in $conflicts) { Write-Host "  [CONFLICT] $f" }
-        }
+        Write-Host "CONFLICTS: $($conflicts.Count) file(s) changed in both local and remote."
     }
 }
 
@@ -188,7 +185,9 @@ Write-Host ""
 # ACTION PROMPTS
 
 if ($hasConflicts) {
-    Write-Host "Both local and remote have changes."
+    Write-Host "Both local and remote changed:"
+    foreach ($f in $conflicts) { Write-Host "  $f" }
+    Write-Host ""
     Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push"
     Write-Host "  [2] Pull only (your local changes are kept for a later push)"
     Write-Host "  [3] Push only (overwrites remote with your local changes)"
