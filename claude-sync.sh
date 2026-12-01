@@ -332,12 +332,24 @@ skills_menu() {
     exit 0
 }
 
+# Prints a plugin state label, on a terminal enabled green and disabled red.
+# Args: label on_tty (true/false)
+paint_state() {
+    [[ "$2" == true ]] || { echo "$1"; return 0; }
+    case "$1" in
+        enabled)  printf '\033[32m%s\033[0m\n' "$1" ;;
+        disabled) printf '\033[31m%s\033[0m\n' "$1" ;;
+        *)        echo "$1" ;;
+    esac
+}
+
 # Lists this machine's plugins and, when fully in sync with no plugin
 # differences, offers to uninstall, disable or enable some and push the shared
 # list. Other machines are asked about the change on their next pull. Ends the
 # script after a change; otherwise returns to the main menu.
 plugins_menu() {
-    local ids=() todo=() id i p action verb done_word here confirm changed=0
+    local ids=() todo=() id i p action verb done_word here confirm changed=0 tty=false
+    [[ -t 1 ]] && tty=true
     if [[ "$plugin_known" != true ]]; then
         echo "Plugins: the shared plugin list is missing or could not be read; push once to create it."
         return 0
@@ -349,7 +361,7 @@ plugins_menu() {
     [[ ${#ids[@]} -eq 0 ]] && echo "  (none)"
     for ((i = 0; i < ${#ids[@]}; i++)); do
         id="${ids[$i]}"
-        echo "  [$((i + 1))] $id  (here: $(_plugin_state_label "$(jq -r --arg id "$id" '.[$id]' <<< "$plugin_local")"), shared: $(_plugin_state_label "$(jq -r --arg id "$id" '.plugins[$id]' <<< "$plugin_remote")"))"
+        echo "  [$((i + 1))] $id  (here: $(paint_state "$(_plugin_state_label "$(jq -r --arg id "$id" '.[$id]' <<< "$plugin_local")")" "$tty"), shared: $(paint_state "$(_plugin_state_label "$(jq -r --arg id "$id" '.plugins[$id]' <<< "$plugin_remote")")" "$tty"))"
     done
     echo ""
 

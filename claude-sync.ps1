@@ -312,6 +312,16 @@ function Invoke-SkillsMenu {
     exit 0
 }
 
+# Writes a plugin state label with no newline: enabled green, disabled red.
+function Write-PluginState {
+    param([string]$Label)
+    switch ($Label) {
+        'enabled'  { Write-Host $Label -ForegroundColor Green -NoNewline }
+        'disabled' { Write-Host $Label -ForegroundColor Red -NoNewline }
+        default    { Write-Host $Label -NoNewline }
+    }
+}
+
 # Lists this machine's plugins and, when fully in sync with no plugin
 # differences, offers to uninstall, disable or enable some and push the shared
 # list. Other machines are asked about the change on their next pull. Ends the
@@ -330,8 +340,11 @@ function Invoke-PluginsMenu {
     if ($ids.Count -eq 0) { Write-Host "  (none)" }
     for ($i = 0; $i -lt $ids.Count; $i++) {
         $id = $ids[$i]
-        Write-Host ("  [{0}] {1}  (here: {2}, shared: {3})" -f ($i + 1), $id,
-            (Get-PluginStateLabel $localPlugins[$id]), (Get-PluginStateLabel $remotePlugins.Plugins[$id]))
+        Write-Host ("  [{0}] {1}  (here: " -f ($i + 1), $id) -NoNewline
+        Write-PluginState (Get-PluginStateLabel $localPlugins[$id])
+        Write-Host ", shared: " -NoNewline
+        Write-PluginState (Get-PluginStateLabel $remotePlugins.Plugins[$id])
+        Write-Host ")"
     }
     Write-Host ""
 
