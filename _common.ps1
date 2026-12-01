@@ -104,6 +104,36 @@ function ConvertTo-ClaudeRelPath {
     return $null
 }
 
+# Summarizes changed repo-relative paths for a status line: skills by name
+# (once each, however many of their files changed), other files by path, e.g.
+# "skills: fastapi, react-expert; CLAUDE.md". Long lists end in "+N more".
+function Format-ChangeSummary {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$RepoPaths,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$SubdirPrefix
+    )
+    $skills = [System.Collections.Generic.List[string]]::new()
+    $files  = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in $RepoPaths) {
+        $rel = ConvertTo-ClaudeRelPath $p $SubdirPrefix
+        if ($null -eq $rel) { $rel = $p }
+        if ($rel -match '^skills/([^/]+)/') {
+            if (-not $skills.Contains($Matches[1])) { $skills.Add($Matches[1]) }
+        } elseif (-not $files.Contains($rel)) {
+            $files.Add($rel)
+        }
+    }
+    $shorten = {
+        param($list)
+        if ($list.Count -le 6) { return ($list -join ', ') }
+        return "$(($list | Select-Object -First 6) -join ', ') +$($list.Count - 6) more"
+    }
+    $parts = @()
+    if ($skills.Count -gt 0) { $parts += "skills: $(& $shorten $skills)" }
+    if ($files.Count -gt 0) { $parts += (& $shorten $files) }
+    return ($parts -join '; ')
+}
+
 function Get-SubdirPrefix {
     param(
         [Parameter(Mandatory)][string]$RepoDir,

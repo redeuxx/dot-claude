@@ -78,7 +78,7 @@ What next?
 
 Options that do not apply are left out, and the numbers never change meaning: [1] needs changes on both sides, [2] remote changes (files or shared plugins), [3] local changes, [D] conflicts, [L] any change. Pull and push are offered only when the remote can be reached. [D] and [L] show the menu again afterwards. On a machine that is not set up yet, it offers to run init.
 
-By default only counts are shown. Pass `-Verbose` / `--verbose` to list each changed file, or choose [L].
+By default the status shows counts with a short summary that names changed skills and other files, for example `Local  : 3 file(s) changed (skills: fastapi, react-expert; CLAUDE.md)`. Pass `-Verbose` / `--verbose` to list each changed file, or choose [L].
 
 The skills menu ([S], or `-Skills` / `--skills` to go straight to it) lists the synced skills (and the skill folders that are never synced). When this machine is fully in sync with the remote (no local or remote changes, so no conflicts), you can pick skills to delete:
 

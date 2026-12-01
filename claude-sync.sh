@@ -135,7 +135,7 @@ if [[ "$fetch_ok" == true ]]; then
         if [[ ${#remote_changed[@]} -eq 0 ]]; then
             echo "Remote : nothing to pull"
         else
-            echo "Remote : ${#remote_changed[@]} file(s) changed"
+            echo "Remote : ${#remote_changed[@]} file(s) changed ($(format_change_summary "$(get_subdir_prefix "$repo_dir" "$sync_dir")" "${remote_changed[@]}"))"
             if [[ "$verbose" == true ]]; then
                 for f in "${remote_changed[@]}"; do echo "  [remote] $f"; done
             fi
@@ -162,7 +162,7 @@ else
     if [[ ${#local_changed[@]} -eq 0 ]]; then
         echo "Local  : nothing to push"
     else
-        echo "Local  : ${#local_changed[@]} file(s) changed"
+        echo "Local  : ${#local_changed[@]} file(s) changed ($(format_change_summary "$(get_subdir_prefix "$repo_dir" "$sync_dir")" "${local_changed[@]}"))"
         if [[ "$verbose" == true ]]; then
             for f in "${local_changed[@]}"; do echo "  [local] $f"; done
         fi

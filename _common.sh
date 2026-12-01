@@ -119,6 +119,36 @@ to_claude_rel() {
     fi
 }
 
+# Summarizes changed repo-relative paths for a status line: skills by name
+# (once each, however many of their files changed), other files by path, e.g.
+# "skills: fastapi, react-expert; CLAUDE.md". Long lists end in "+N more".
+# Args: prefix path...
+format_change_summary() {
+    local prefix="$1" p rel name out=""
+    shift
+    local -a skills=() files=()
+    for p in "$@"; do
+        rel=$(to_claude_rel "$p" "$prefix") || rel="$p"
+        if [[ "$rel" == skills/*/* ]]; then
+            name="${rel#skills/}"; name="${name%%/*}"
+            _in_list "$name" "${skills[@]+"${skills[@]}"}" || skills+=("$name")
+        else
+            _in_list "$rel" "${files[@]+"${files[@]}"}" || files+=("$rel")
+        fi
+    done
+    if [[ ${#skills[@]} -gt 0 ]]; then out="skills: $(_join_shortened "${skills[@]}")"; fi
+    if [[ ${#files[@]} -gt 0 ]]; then out="${out:+$out; }$(_join_shortened "${files[@]}")"; fi
+    printf '%s' "$out"
+}
+
+# Joins args with ", ", at most 6 of them, then "+N more".
+_join_shortened() {
+    local out="$1" i
+    for ((i = 2; i <= $# && i <= 6; i++)); do out+=", ${!i}"; done
+    (( $# > 6 )) && out+=" +$(( $# - 6 )) more"
+    printf '%s' "$out"
+}
+
 # Reads repo-relative paths on stdin, prints those whose .claude-relative path is synced.
 filter_synced_repo_paths() {
     local prefix="$1" line claude_rel

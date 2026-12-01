@@ -135,7 +135,7 @@ if ($fetchOk) {
             if ($remoteChanged.Count -eq 0) {
                 Write-Host "Remote : nothing to pull"
             } else {
-                Write-Host "Remote : $($remoteChanged.Count) file(s) changed"
+                Write-Host "Remote : $($remoteChanged.Count) file(s) changed ($(Format-ChangeSummary $remoteChanged (Get-SubdirPrefix $repoDir $syncDir)))"
                 if ($Verbose) {
                     foreach ($f in $remoteChanged) { Write-Host "  [remote] $f" }
                 }
@@ -161,7 +161,7 @@ if ($null -eq $lastSync -or $lastSync -eq '') {
         if ($localChanged.Count -eq 0) {
             Write-Host "Local  : nothing to push"
         } else {
-            Write-Host "Local  : $($localChanged.Count) file(s) changed"
+            Write-Host "Local  : $($localChanged.Count) file(s) changed ($(Format-ChangeSummary $localChanged (Get-SubdirPrefix $repoDir $syncDir)))"
             if ($Verbose) {
                 foreach ($f in $localChanged) { Write-Host "  [local] $f" }
             }
