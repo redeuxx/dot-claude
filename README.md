@@ -86,12 +86,16 @@ The skills menu ([S], or `-Skills` / `--skills` to go straight to it) lists the 
 Synced skills:
   [1] caveman
   [2] fastapi
-Not synced: synced
 
-Delete which skill(s)? Number(s) like 2 or 1,3; Enter to quit:
+Not part of the sync:
+  synced/  skills from claude.ai (claude.ai keeps them up to date)
+
+Delete which skill(s)? Number(s) like 2 or 1,3; Enter to go back:
 ```
 
-After you confirm, the folders are deleted here and a push sends the deletion. Other machines remove them on their next pull, and the repo history keeps a copy. A skill folder that is a link is removed as a link only. When not in sync, the list is shown without the delete option; run `claude-sync` to pull or push first.
+After you confirm, the folders are deleted here and a push sends the deletion. Other machines remove them on their next pull, and the repo history keeps a copy. A skill folder that is a link is removed as a link only. When not in sync, the list is shown without the delete option; pull or push from the main menu first.
+
+In both the skills and plugins menus, Enter (or answering no) goes back to the main menu. After a deletion or plugin change and its push, the run ends.
 
 The plugins menu ([P], or `-Plugins` / `--plugins`) lists this machine's plugins with their state here and in the shared list:
 
@@ -100,8 +104,8 @@ Plugins on this machine:
   [1] cloudflare@claude-plugins-official  (here: enabled, shared: enabled)
   [2] feature-dev@claude-plugins-official  (here: disabled, shared: disabled)
 
-Which plugin(s)? Number(s) like 2 or 1,3; Enter to quit:
-[U]ninstall / [D]isable / [E]nable; Enter to quit:
+Which plugin(s)? Number(s) like 2 or 1,3; Enter to go back:
+[U]ninstall / [D]isable / [E]nable; Enter to go back:
 ```
 
 After you confirm, the change is made here with the `claude plugin` CLI (uninstall keeps the plugin's data) and a push updates the shared list. Other machines are asked about it on their next pull, as with any plugin change (see [Plugins](#plugins)). This needs the same full sync as deleting skills, plus no plugin differences waiting, and `claude` on PATH.

@@ -240,7 +240,7 @@ function Test-FullySynced {
 function Read-NumberList {
     param([Parameter(Mandatory)][string]$Prompt, [Parameter(Mandatory)][int]$Max)
     while ($true) {
-        $answer = "$(Read-Host "$Prompt Number(s) like 2 or 1,3; Enter to quit")".Trim()
+        $answer = "$(Read-Host "$Prompt Number(s) like 2 or 1,3; Enter to go back")".Trim()
         if ($answer -eq '') { return }
         $picks = @($answer -split '[,\s]+' | Where-Object { $_ -ne '' })
         $bad = @($picks | Where-Object { $_ -notmatch '^\d{1,4}$' -or [int]$_ -lt 1 -or [int]$_ -gt $Max })
@@ -259,7 +259,7 @@ function Invoke-PushAfterChange {
 }
 
 # Lists the synced skills and, when fully in sync, offers to delete some and
-# push. Ends the script.
+# push. Ends the script after a change; otherwise returns to the main menu.
 function Invoke-SkillsMenu {
     $skillsDir = Join-Path $claudeDir 'skills'
     $dirs = @(Get-ChildItem -LiteralPath $skillsDir -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name)
@@ -270,25 +270,34 @@ function Invoke-SkillsMenu {
     if ($synced.Count -eq 0) { Write-Host "  (none)" }
     for ($i = 0; $i -lt $synced.Count; $i++) { Write-Host "  [$($i + 1)] $($synced[$i].Name)" }
     if ($notSynced.Count -gt 0) {
-        Write-Host "Not synced: $(($notSynced | ForEach-Object { $_.Name }) -join ', ')"
+        Write-Host ""
+        Write-Host "Not part of the sync:"
+        foreach ($d in $notSynced) {
+            $why = switch -CaseSensitive ($d.Name) {
+                'synced' { 'skills from claude.ai (claude.ai keeps them up to date)' }
+                '.trash' { "skills Claude Code moved to its trash" }
+                default  { 'excluded in ~/.claude-sync/config.json' }
+            }
+            Write-Host "  $($d.Name)/  $why"
+        }
     }
     Write-Host ""
 
     if (-not (Test-FullySynced)) {
         Write-Host "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
-        Write-Host "Run .\claude-sync.ps1 to pull or push first, then try again."
-        exit 0
+        Write-Host "Pull or push from the main menu first, then try again."
+        return
     }
-    if ($synced.Count -eq 0) { exit 0 }
+    if ($synced.Count -eq 0) { return }
 
     $picks = @(Read-NumberList "Delete which skill(s)?" $synced.Count)
-    if ($picks.Count -eq 0) { Write-Host "No action taken."; exit 0 }
+    if ($picks.Count -eq 0) { Write-Host "Back to the main menu."; return }
     $chosen = @($picks | ForEach-Object { $synced[$_ - 1] })
     Write-Host ""
     Write-Host "This deletes from this machine and the repo:"
     foreach ($d in $chosen) { Write-Host "  $($d.Name)" }
     Write-Host "Other machines remove them on their next pull. The repo history keeps a copy."
-    if (-not (Confirm-Prompt "Delete and push?")) { Write-Host "No action taken."; exit 0 }
+    if (-not (Confirm-Prompt "Delete and push?")) { Write-Host "Back to the main menu."; return }
 
     foreach ($d in $chosen) {
         if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -306,11 +315,11 @@ function Invoke-SkillsMenu {
 # Lists this machine's plugins and, when fully in sync with no plugin
 # differences, offers to uninstall, disable or enable some and push the shared
 # list. Other machines are asked about the change on their next pull. Ends the
-# script.
+# script after a change; otherwise returns to the main menu.
 function Invoke-PluginsMenu {
     if (-not $pluginKnown) {
         Write-Host "Plugins: the shared plugin list is missing or could not be read; push once to create it."
-        exit 0
+        return
     }
     # Assign first: Get-SortedIds returns its list wrapped, and @(...) around
     # the call would keep the wrapper as one element holding every id.
@@ -328,21 +337,21 @@ function Invoke-PluginsMenu {
 
     if (-not (Test-FullySynced) -or $pluginAsk.Count -gt 0 -or $pluginPush.Count -gt 0) {
         Write-Host "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
-        Write-Host "Run .\claude-sync.ps1 to pull or push first, then try again."
-        exit 0
+        Write-Host "Pull or push from the main menu first, then try again."
+        return
     }
     if (-not (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue)) {
         Write-Host "The claude CLI is not on PATH, so plugins cannot be changed from here."
-        exit 0
+        return
     }
-    if ($ids.Count -eq 0) { exit 0 }
+    if ($ids.Count -eq 0) { return }
 
     $picks = @(Read-NumberList "Which plugin(s)?" $ids.Count)
-    if ($picks.Count -eq 0) { Write-Host "No action taken."; exit 0 }
+    if ($picks.Count -eq 0) { Write-Host "Back to the main menu."; return }
     $chosen = @($picks | ForEach-Object { $ids[$_ - 1] })
     while ($true) {
-        $action = "$(Read-Host "[U]ninstall / [D]isable / [E]nable; Enter to quit")".Trim().ToUpperInvariant()
-        if ($action -eq '') { Write-Host "No action taken."; exit 0 }
+        $action = "$(Read-Host "[U]ninstall / [D]isable / [E]nable; Enter to go back")".Trim().ToUpperInvariant()
+        if ($action -eq '') { Write-Host "Back to the main menu."; return }
         if ($action -in 'U', 'D', 'E') { break }
         Write-Host "Please enter U, D or E."
     }
@@ -352,13 +361,13 @@ function Invoke-PluginsMenu {
         -not (($action -eq 'D' -and $localPlugins[$_] -eq $false) -or ($action -eq 'E' -and $localPlugins[$_] -eq $true))
     })
     foreach ($id in @($chosen | Where-Object { $todo -cnotcontains $_ })) { Write-Host "Already $($verb.ToLowerInvariant())d: $id" }
-    if ($todo.Count -eq 0) { Write-Host "No action taken."; exit 0 }
+    if ($todo.Count -eq 0) { Write-Host "Back to the main menu."; return }
     Write-Host ""
     Write-Host "$verb on this machine and in the shared plugin list:"
     foreach ($id in $todo) { Write-Host "  $id" }
     Write-Host "Other machines are asked about it on their next pull."
     if ($action -eq 'U') { Write-Host "Uninstall keeps the plugin's data directory." }
-    if (-not (Confirm-Prompt "$verb and push?")) { Write-Host "No action taken."; exit 0 }
+    if (-not (Confirm-Prompt "$verb and push?")) { Write-Host "Back to the main menu."; return }
 
     # Record the agreed state first, so the push sends exactly this change
     Save-PluginBaseline $claudeDir $syncDir
@@ -371,14 +380,14 @@ function Invoke-PluginsMenu {
         }
         if (Invoke-ClaudePlugin $cliArgs) { $changed++ } else { Write-Host "  $verb of $id failed." }
     }
-    if ($changed -eq 0) { Write-Host "Nothing changed, so nothing to push."; exit 0 }
+    if ($changed -eq 0) { Write-Host "Nothing changed, so nothing to push."; return }
     Invoke-PushAfterChange 'plugin change'
     Write-Host "Plugin changes take effect in new Claude Code sessions."
     exit 0
 }
 
-if ($Skills) { Invoke-SkillsMenu }
-if ($Plugins) { Invoke-PluginsMenu }
+if ($Skills) { Invoke-SkillsMenu; Write-Host "" }
+if ($Plugins) { Invoke-PluginsMenu; Write-Host "" }
 
 # MENU
 
@@ -459,8 +468,9 @@ while ($true) {
         Write-Host ""
         continue
     }
-    if ($choice -eq 'S') { Invoke-SkillsMenu }
-    if ($choice -eq 'P') { Invoke-PluginsMenu }
+    # The submenus end the run after a change; otherwise they come back here
+    if ($choice -eq 'S') { Invoke-SkillsMenu; Write-Host ""; continue }
+    if ($choice -eq 'P') { Invoke-PluginsMenu; Write-Host ""; continue }
     Write-Host "Please choose one of the listed options."
     Write-Host ""
 }

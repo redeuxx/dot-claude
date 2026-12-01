@@ -239,7 +239,7 @@ read_number_list() {
     local -a picks sorted
     while true; do
         _CS_PICKS=()
-        read -r -p "$prompt Number(s) like 2 or 1,3; Enter to quit: " answer || answer=""
+        read -r -p "$prompt Number(s) like 2 or 1,3; Enter to go back: " answer || answer=""
         [[ -z "${answer// /}" ]] && return 0
         IFS=', ' read -r -a picks <<< "$answer"
         ok=true
@@ -273,9 +273,9 @@ push_after_change() {
 }
 
 # Lists the synced skills and, when fully in sync, offers to delete some and
-# push. Ends the script.
+# push. Ends the script after a change; otherwise returns to the main menu.
 skills_menu() {
-    local synced=() not_synced=() path name list i p confirm target
+    local synced=() not_synced=() path name why i p confirm target
     local -a chosen
     while IFS= read -r -d '' path; do
         [[ -d "$path" ]] || continue
@@ -287,21 +287,28 @@ skills_menu() {
     [[ ${#synced[@]} -eq 0 ]] && echo "  (none)"
     for ((i = 0; i < ${#synced[@]}; i++)); do echo "  [$((i + 1))] ${synced[$i]}"; done
     if [[ ${#not_synced[@]} -gt 0 ]]; then
-        list="${not_synced[0]}"
-        for ((i = 1; i < ${#not_synced[@]}; i++)); do list+=", ${not_synced[$i]}"; done
-        echo "Not synced: $list"
+        echo ""
+        echo "Not part of the sync:"
+        for name in "${not_synced[@]}"; do
+            case "$name" in
+                synced) why="skills from claude.ai (claude.ai keeps them up to date)" ;;
+                .trash) why="skills Claude Code moved to its trash" ;;
+                *)      why="excluded in ~/.claude-sync/config.json" ;;
+            esac
+            echo "  $name/  $why"
+        done
     fi
     echo ""
 
     if ! fully_synced; then
         echo "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
-        echo "Run ./claude-sync.sh to pull or push first, then try again."
-        exit 0
+        echo "Pull or push from the main menu first, then try again."
+        return 0
     fi
-    [[ ${#synced[@]} -eq 0 ]] && exit 0
+    [[ ${#synced[@]} -eq 0 ]] && return 0
 
     read_number_list "Delete which skill(s)?" "${#synced[@]}"
-    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "No action taken."; exit 0; }
+    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "Back to the main menu."; return 0; }
     chosen=()
     for p in "${_CS_PICKS[@]}"; do chosen+=("${synced[$((p - 1))]}"); done
     echo ""
@@ -309,7 +316,7 @@ skills_menu() {
     for name in "${chosen[@]}"; do echo "  $name"; done
     echo "Other machines remove them on their next pull. The repo history keeps a copy."
     read -r -p "Delete and push? [y/N] " confirm || confirm=N
-    [[ "$confirm" =~ ^[Yy] ]] || { echo "No action taken."; exit 0; }
+    [[ "$confirm" =~ ^[Yy] ]] || { echo "Back to the main menu."; return 0; }
 
     for name in "${chosen[@]}"; do
         target="$claude_dir/skills/$name"
@@ -328,12 +335,12 @@ skills_menu() {
 # Lists this machine's plugins and, when fully in sync with no plugin
 # differences, offers to uninstall, disable or enable some and push the shared
 # list. Other machines are asked about the change on their next pull. Ends the
-# script.
+# script after a change; otherwise returns to the main menu.
 plugins_menu() {
     local ids=() todo=() id i p action verb done_word here confirm changed=0
     if [[ "$plugin_known" != true ]]; then
         echo "Plugins: the shared plugin list is missing or could not be read; push once to create it."
-        exit 0
+        return 0
     fi
     # Only well-formed ids: they are passed to the claude CLI
     while IFS= read -r id; do [[ -n "$id" ]] && ids+=("$id"); done \
@@ -348,21 +355,21 @@ plugins_menu() {
 
     if ! fully_synced || [[ ${#plugin_ask[@]} -gt 0 || ${#plugin_push[@]} -gt 0 ]]; then
         echo "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
-        echo "Run ./claude-sync.sh to pull or push first, then try again."
-        exit 0
+        echo "Pull or push from the main menu first, then try again."
+        return 0
     fi
     if ! command -v claude &>/dev/null; then
         echo "The claude CLI is not on PATH, so plugins cannot be changed from here."
-        exit 0
+        return 0
     fi
-    [[ ${#ids[@]} -eq 0 ]] && exit 0
+    [[ ${#ids[@]} -eq 0 ]] && return 0
 
     read_number_list "Which plugin(s)?" "${#ids[@]}"
-    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "No action taken."; exit 0; }
+    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "Back to the main menu."; return 0; }
     while true; do
-        read -r -p "[U]ninstall / [D]isable / [E]nable; Enter to quit: " action || action=""
+        read -r -p "[U]ninstall / [D]isable / [E]nable; Enter to go back: " action || action=""
         action=$(printf '%s' "$action" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
-        [[ -z "$action" ]] && { echo "No action taken."; exit 0; }
+        [[ -z "$action" ]] && { echo "Back to the main menu."; return 0; }
         [[ "$action" == U || "$action" == D || "$action" == E ]] && break
         echo "Please enter U, D or E."
     done
@@ -377,14 +384,14 @@ plugins_menu() {
             todo+=("$id")
         fi
     done
-    [[ ${#todo[@]} -eq 0 ]] && { echo "No action taken."; exit 0; }
+    [[ ${#todo[@]} -eq 0 ]] && { echo "Back to the main menu."; return 0; }
     echo ""
     echo "$verb on this machine and in the shared plugin list:"
     for id in "${todo[@]}"; do echo "  $id"; done
     echo "Other machines are asked about it on their next pull."
     [[ "$action" == U ]] && echo "Uninstall keeps the plugin's data directory."
     read -r -p "$verb and push? [y/N] " confirm || confirm=N
-    [[ "$confirm" =~ ^[Yy] ]] || { echo "No action taken."; exit 0; }
+    [[ "$confirm" =~ ^[Yy] ]] || { echo "Back to the main menu."; return 0; }
 
     # Record the agreed state first, so the push sends exactly this change
     save_plugin_baseline "$claude_dir" "$sync_dir"
@@ -395,7 +402,7 @@ plugins_menu() {
             E) _claude_plugin enable --scope user "$id" && changed=$((changed + 1)) || echo "  $verb of $id failed." ;;
         esac
     done
-    [[ $changed -eq 0 ]] && { echo "Nothing changed, so nothing to push."; exit 0; }
+    [[ $changed -eq 0 ]] && { echo "Nothing changed, so nothing to push."; return 0; }
     push_after_change "plugin change"
     echo "Plugin changes take effect in new Claude Code sessions."
     exit 0
@@ -403,8 +410,8 @@ plugins_menu() {
 
 script_dir="$(dirname "$0")"
 
-[[ "$skills" == true ]] && skills_menu
-[[ "$plugins" == true ]] && plugins_menu
+if [[ "$skills" == true ]]; then skills_menu; echo ""; fi
+if [[ "$plugins" == true ]]; then plugins_menu; echo ""; fi
 
 # MENU
 
@@ -505,8 +512,9 @@ while true; do
                echo ""
                continue
            fi ;;
-        S) skills_menu ;;
-        P) plugins_menu ;;
+        # The submenus end the run after a change; otherwise they come back here
+        S) skills_menu; echo ""; continue ;;
+        P) plugins_menu; echo ""; continue ;;
     esac
     echo "Please choose one of the listed options."
     echo ""
