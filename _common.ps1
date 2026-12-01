@@ -964,7 +964,26 @@ function Invoke-ClaudePlugin {
     $oldEncoding = [Console]::OutputEncoding
     try {
         try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
-        $null | & claude plugin @Arguments 2>&1 | ForEach-Object { "$_" } | Out-Host
+        # Piped, claude leaves "Installing plugin..." without a newline, so the
+        # check mark starts its own line here, in green
+        $check = [string][char]0x2714
+        $null | & claude plugin @Arguments 2>&1 | ForEach-Object {
+            $line = "$_"
+            $i = $line.IndexOf($check)
+            # Split only after real text, so an indented check mark keeps its line
+            if ($i -gt 0 -and $line.Substring(0, $i).Trim()) {
+                Write-Host $line.Substring(0, $i).TrimEnd()
+                $line = $line.Substring($i)
+                $i = 0
+            }
+            if ($i -ge 0) {
+                Write-Host $line.Substring(0, $i) -NoNewline
+                Write-Host $check -ForegroundColor Green -NoNewline
+                Write-Host $line.Substring($i + 1)
+            } else {
+                Write-Host $line
+            }
+        }
         return ($LASTEXITCODE -eq 0)
     } finally {
         try { [Console]::OutputEncoding = $oldEncoding } catch { }

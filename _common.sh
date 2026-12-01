@@ -878,8 +878,22 @@ _plugin_state_label() {
 }
 
 # Runs `claude plugin ...` with no stdin, so it can never hang on a prompt.
+# Piped, claude leaves "Installing plugin..." without a newline, so the check
+# mark starts its own line here, green on a terminal.
 _claude_plugin() {
-    claude plugin "$@" </dev/null
+    local tty=""
+    [[ -t 1 ]] && tty=1
+    claude plugin "$@" </dev/null | LC_ALL=C awk -v m='✔' -v e=$'\033' -v tty="$tty" '{
+        i = index($0, m)
+        # Split only after real text, so an indented check mark keeps its line
+        if (i > 1 && substr($0, 1, i - 1) ~ /[^ ]/) {
+            pre = substr($0, 1, i - 1); sub(/ +$/, "", pre); print pre
+            $0 = substr($0, i); i = 1
+        }
+        if (i && tty) $0 = substr($0, 1, i - 1) e "[32m" m e "[0m" substr($0, i + length(m))
+        print
+    }'
+    return "${PIPESTATUS[0]}"
 }
 
 # Adds the marketplace a plugin id needs, if this machine lacks it, after the
