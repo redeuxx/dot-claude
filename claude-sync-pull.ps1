@@ -15,6 +15,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Written for PowerShell's default rules (a missing config property reads as
+# $null, a single item has .Count 1); a strict mode set in the calling session
+# would turn those into errors. Applies to this script's scope only.
+Set-StrictMode -Off
 . "$PSScriptRoot\_common.ps1"
 Show-ScriptUpdateNotice $PSScriptRoot
 
