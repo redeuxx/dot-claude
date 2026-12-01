@@ -453,7 +453,9 @@ assert_gh_available() {
 }
 
 assert_gh_authenticated() {
-    if ! gh auth status &>/dev/null 2>&1; then
+    # Empty stdin: a check must not swallow input typed ahead for the next
+    # prompt (in WSL, gh may run the Windows gh.exe, which reads the terminal)
+    if ! gh auth status </dev/null &>/dev/null; then
         echo "Error: GitHub CLI is not authenticated. Run: gh auth login" >&2
         exit 1
     fi
