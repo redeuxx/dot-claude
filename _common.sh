@@ -605,7 +605,8 @@ resolve_conflict_files() {
                 break
             elif [[ "$response" =~ ^[Dd] ]]; then
                 show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$repo_rel"
-                printf '\n' >/dev/tty
+                # Name the file again: a long diff scrolls the header away
+                printf '\n[%d/%d] %s\n' "$((i - 1))" "$#" "$repo_rel" >/dev/tty
             elif [[ "$response" =~ ^[Mm] ]]; then
                 if reason=$(merge_conflict_file "$claude_dir" "$repo_dir" "$sync_dir" "$repo_rel" "$base_commit" "$tmp_dir"); then
                     printf 'Merged cleanly.\n' >/dev/tty

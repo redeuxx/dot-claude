@@ -185,16 +185,18 @@ Write-Host ""
 # ACTION PROMPTS
 
 if ($hasConflicts) {
-    Write-Host "Both local and remote changed:"
-    foreach ($f in $conflicts) { Write-Host "  $f" }
-    Write-Host ""
-    Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push"
-    Write-Host "  [2] Pull only (your local changes are kept for a later push)"
-    Write-Host "  [3] Push only (overwrites remote with your local changes)"
-    Write-Host "  [4] Do nothing (default)"
-    Write-Host "  [D] Diff the conflicting files (- remote, + local)"
+    # Shown again after a diff, which can scroll the menu out of view
     while ($true) {
-        $choice = Read-Host "Choice [4]"
+        Write-Host "Both local and remote changed:"
+        foreach ($f in $conflicts) { Write-Host "  $f" }
+        Write-Host ""
+        Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push"
+        Write-Host "  [2] Pull only (your local changes are kept for a later push)"
+        Write-Host "  [3] Push only (overwrites remote with your local changes)"
+        Write-Host "  [4] Do nothing (default)"
+        Write-Host "  [D] Diff the conflicting files (- remote, + local)"
+        # "$()" turns $null (no input left) into '', which means do nothing
+        $choice = "$(Read-Host "Choice [4]")"
         if ($choice.Trim() -match '^[Dd]$') {
             foreach ($f in $conflicts) { Show-ConflictDiff $claudeDir $repoDir $syncDir $f }
             Write-Host ""
@@ -218,7 +220,7 @@ if ($hasConflicts) {
     Write-Host "  [2] Pull only (your local changes are kept for a later push)"
     Write-Host "  [3] Push only"
     Write-Host "  [4] Do nothing (default)"
-    $choice = Read-Host "Choice [4]"
+    $choice = "$(Read-Host "Choice [4]")"
     switch ($choice.Trim()) {
         '1' {
             & "$PSScriptRoot\claude-sync-pull.ps1"
@@ -229,12 +231,12 @@ if ($hasConflicts) {
         default { Write-Host "No action taken." }
     }
 } elseif ($remoteChanged.Count -gt 0) {
-    $answer = Read-Host "Pull $($remoteChanged.Count) remote change(s) now? [y/N]"
+    $answer = "$(Read-Host "Pull $($remoteChanged.Count) remote change(s) now? [y/N]")"
     if ($answer.Trim() -match '^[Yy]') {
         & "$PSScriptRoot\claude-sync-pull.ps1"
     }
 } elseif ($localChanged.Count -gt 0) {
-    $answer = Read-Host "Push $($localChanged.Count) local change(s) now? [y/N]"
+    $answer = "$(Read-Host "Push $($localChanged.Count) local change(s) now? [y/N]")"
     if ($answer.Trim() -match '^[Yy]') {
         & "$PSScriptRoot\claude-sync-push.ps1"
     }

@@ -544,7 +544,9 @@ function Resolve-ConflictFiles {
             if ($response -match '^[Rr]') { $result[$claudeRel] = 'remote'; break }
             if ($response -match '^[Dd]') {
                 Show-ConflictDiff $ClaudeDir $RepoDir $SyncDir $repoRel
+                # Name the file again: a long diff scrolls the header away
                 Write-Host ""
+                Write-Host "[$($i + 1)/$($ConflictFiles.Count)] $repoRel"
                 continue
             }
             if ($response -match '^[Mm]') {

@@ -184,16 +184,18 @@ echo ""
 script_dir="$(dirname "$0")"
 
 if [[ "$has_conflicts" == true ]]; then
-    echo "Both local and remote changed:"
-    for f in "${conflicts[@]}"; do echo "  $f"; done
-    echo ""
-    echo "  [1] Pull (merge, local or remote for each conflicting file), then push"
-    echo "  [2] Pull only (your local changes are kept for a later push)"
-    echo "  [3] Push only (overwrites remote with your local changes)"
-    echo "  [4] Do nothing (default)"
-    echo "  [D] Diff the conflicting files (- remote, + local)"
+    # Shown again after a diff, which can scroll the menu out of view
     while true; do
-        read -r -p "Choice [4]: " choice
+        echo "Both local and remote changed:"
+        for f in "${conflicts[@]}"; do echo "  $f"; done
+        echo ""
+        echo "  [1] Pull (merge, local or remote for each conflicting file), then push"
+        echo "  [2] Pull only (your local changes are kept for a later push)"
+        echo "  [3] Push only (overwrites remote with your local changes)"
+        echo "  [4] Do nothing (default)"
+        echo "  [D] Diff the conflicting files (- remote, + local)"
+        # No input left (EOF) means do nothing
+        read -r -p "Choice [4]: " choice || choice=4
         case "${choice:-4}" in
             [Dd])
                 for f in "${conflicts[@]}"; do show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$f"; done
@@ -212,7 +214,7 @@ elif [[ ${#remote_changed[@]} -gt 0 && ${#local_changed[@]} -gt 0 ]]; then
     echo "  [2] Pull only (your local changes are kept for a later push)"
     echo "  [3] Push only"
     echo "  [4] Do nothing (default)"
-    read -r -p "Choice [4]: " choice
+    read -r -p "Choice [4]: " choice || choice=4
     case "${choice:-4}" in
         1) bash "$script_dir/claude-sync-pull.sh" && bash "$script_dir/claude-sync-push.sh" ;;
         2) bash "$script_dir/claude-sync-pull.sh" ;;
@@ -220,9 +222,9 @@ elif [[ ${#remote_changed[@]} -gt 0 && ${#local_changed[@]} -gt 0 ]]; then
         *) echo "No action taken." ;;
     esac
 elif [[ ${#remote_changed[@]} -gt 0 ]]; then
-    read -r -p "Pull ${#remote_changed[@]} remote change(s) now? [y/N]: " answer
+    read -r -p "Pull ${#remote_changed[@]} remote change(s) now? [y/N]: " answer || answer=N
     [[ "${answer:-N}" =~ ^[Yy] ]] && bash "$script_dir/claude-sync-pull.sh"
 elif [[ ${#local_changed[@]} -gt 0 ]]; then
-    read -r -p "Push ${#local_changed[@]} local change(s) now? [y/N]: " answer
+    read -r -p "Push ${#local_changed[@]} local change(s) now? [y/N]: " answer || answer=N
     [[ "${answer:-N}" =~ ^[Yy] ]] && bash "$script_dir/claude-sync-push.sh"
 fi
