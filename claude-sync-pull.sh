@@ -75,27 +75,17 @@ if [[ -n "$last_sync" && -d "$claude_dir" ]]; then
     echo "Checking for conflicts..."
     test_conflict_exists "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync"
 
-    # Local-only changes are overwritten by pull, so confirm those first
-    local_only=()
-    for f in "${_CS_LOCAL_CHANGED[@]+"${_CS_LOCAL_CHANGED[@]}"}"; do
-        _in_list "$f" "${_CS_CONFLICT_FILES[@]+"${_CS_CONFLICT_FILES[@]}"}" || local_only+=("$f")
-    done
-    if [[ ${#local_only[@]} -gt 0 ]]; then
-        echo ""
-        echo "You have local changes that have not been pushed:"
-        for f in "${local_only[@]}"; do
-            echo "  $f"
-        done
-        echo ""
-        if ! confirm_prompt "Pull anyway? (local changes will be overwritten)"; then
-            echo "Aborted. Run claude-sync-push.sh to upload your local changes first."
-            exit 0
-        fi
-    fi
-
     if [[ "$_CS_HAS_CONFLICT" == true ]]; then
         resolve_conflict_files "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync" "$merge_tmp" "${_CS_CONFLICT_FILES[@]}"
     fi
+
+    # Files changed only locally (edited, added or deleted) are newer than the
+    # remote's copy, so pull leaves them for the next push
+    prefix=$(get_subdir_prefix "$repo_dir" "$sync_dir")
+    for f in "${_CS_LOCAL_CHANGED[@]+"${_CS_LOCAL_CHANGED[@]}"}"; do
+        _in_list "$f" "${_CS_CONFLICT_FILES[@]+"${_CS_CONFLICT_FILES[@]}"}" && continue
+        rel=$(to_claude_rel "$f" "$prefix") && _CS_KEEP+=("$rel")
+    done
 fi
 
 # OVERWRITE PROTECTION (first sync or user hasn't been asked yet)
@@ -145,7 +135,7 @@ if [[ ${#deleted[@]} -gt 0 ]]; then
     echo "Removed  : ${#deleted[@]} stale file(s) from $claude_dir."
 fi
 if [[ ${#_CS_KEEP[@]} -gt 0 ]]; then
-    echo "Kept     : ${#_CS_KEEP[@]} conflicting file(s) as local or merged."
+    echo "Kept     : ${#_CS_KEEP[@]} local change(s), not on the remote yet. Run claude-sync-push.sh to upload them."
 fi
 
 # UPDATE CONFIG
@@ -160,14 +150,3 @@ save_sync_config "$config"
 sync_plugins_after_pull "$claude_dir" "$sync_dir"
 
 echo "Pull complete."
-
-# Kept and merged files now differ from the remote; until pushed, other
-# machines do not get them
-if [[ ${#_CS_KEEP[@]} -gt 0 ]]; then
-    echo ""
-    if confirm_prompt "Push the ${#_CS_KEEP[@]} kept or merged file(s) now?" true; then
-        bash "$(dirname "$0")/claude-sync-push.sh"
-    else
-        echo "Run claude-sync-push.sh later to upload them."
-    fi
-fi

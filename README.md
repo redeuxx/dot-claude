@@ -80,7 +80,7 @@ By default only counts are shown. Pass `-Verbose` / `--verbose` to list each cha
 bash claude-sync-pull.sh [--force]
 ```
 
-Fetches the latest commits and copies the synced files into `~/.claude`. Files in `~/.claude` that no longer exist in the repo are removed, making pull a true mirror. If both local and remote have changed the same file since the last sync, you choose for each such file whether to merge, keep yours or take the remote's (see [Conflict Resolution](#conflict-resolution)).
+Fetches the latest commits and copies the synced files into `~/.claude`. Files in `~/.claude` that no longer exist in the repo are removed. Files you changed only locally since the last sync (edited, added or deleted) are left alone, so your next push uploads them. If both local and remote have changed the same file since the last sync, you choose for each such file whether to merge, keep yours or take the remote's (see [Conflict Resolution](#conflict-resolution)).
 
 Use `-Force` / `--force` to re-copy all files even when the remote commit matches the last sync (useful if files are missing from `~/.claude` without any new commits).
 
@@ -144,7 +144,7 @@ CONFLICT: 2 file(s) changed both locally and remotely.
 - **Remote** replaces your version with the repo's.
 - **Diff** shows the remote (-) vs local (+) diff of that file, then asks again.
 
-The rest of the pull then goes ahead. Files kept as local or merged now differ from the remote, so pull offers to push them at the end. The `claude-sync` menu also has a **[D]** option that shows the diff of every conflicting file before you choose pull or push.
+The rest of the pull then goes ahead. Files kept as local or merged now differ from the remote, so push them afterwards. `claude-sync` does both in one step: its conflict menu offers pull then push, pull only, or push only, plus a **[D]** option that shows the diff of every conflicting file first.
 
 ## Plugins
 

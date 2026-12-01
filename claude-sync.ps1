@@ -185,20 +185,25 @@ Write-Host ""
 
 if ($hasConflicts) {
     Write-Host "Both local and remote have changes."
-    Write-Host "  [1] Pull, choosing merge, local or remote for each conflicting file"
-    Write-Host "  [2] Push to remote   (overwrites remote with your local changes)"
-    Write-Host "  [3] Do nothing (default)"
+    Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push"
+    Write-Host "  [2] Pull only (your local changes are kept for a later push)"
+    Write-Host "  [3] Push only (overwrites remote with your local changes)"
+    Write-Host "  [4] Do nothing (default)"
     Write-Host "  [D] Diff the conflicting files (- remote, + local)"
     while ($true) {
-        $choice = Read-Host "Choice [3]"
+        $choice = Read-Host "Choice [4]"
         if ($choice.Trim() -match '^[Dd]$') {
             foreach ($f in $conflicts) { Show-ConflictDiff $claudeDir $repoDir $syncDir $f }
             Write-Host ""
             continue
         }
         switch ($choice.Trim()) {
-            '1' { & "$PSScriptRoot\claude-sync-pull.ps1" }
-            '2' { & "$PSScriptRoot\claude-sync-push.ps1" }
+            '1' {
+                & "$PSScriptRoot\claude-sync-pull.ps1"
+                & "$PSScriptRoot\claude-sync-push.ps1"
+            }
+            '2' { & "$PSScriptRoot\claude-sync-pull.ps1" }
+            '3' { & "$PSScriptRoot\claude-sync-push.ps1" }
             default { Write-Host "No action taken." }
         }
         break
@@ -207,7 +212,7 @@ if ($hasConflicts) {
     # Non-conflicting changes on both sides - pull first is the safe order
     Write-Host "Remote and local both have changes (no file conflicts)."
     Write-Host "  [1] Pull from remote first, then push local changes"
-    Write-Host "  [2] Pull only"
+    Write-Host "  [2] Pull only (your local changes are kept for a later push)"
     Write-Host "  [3] Push only"
     Write-Host "  [4] Do nothing (default)"
     $choice = Read-Host "Choice [4]"

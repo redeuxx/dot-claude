@@ -69,23 +69,17 @@ if ($null -ne $lastSync -and (Test-Path $claudeDir)) {
     Write-Host "Checking for conflicts..."
     $conflictInfo = Test-ConflictExists $claudeDir $repoDir $syncDir $lastSync $filter
 
-    # Local-only changes are overwritten by pull, so confirm those first
-    $localOnly = @($conflictInfo.LocalChanged | Where-Object { $conflictInfo.ConflictFiles -notcontains $_ })
-    if ($localOnly.Count -gt 0) {
-        Write-Host ""
-        Write-Host "You have local changes that have not been pushed:"
-        foreach ($f in $localOnly) {
-            Write-Host "  $f"
-        }
-        Write-Host ""
-        if (-not (Confirm-Prompt "Pull anyway? (local changes will be overwritten)")) {
-            Write-Host "Aborted. Run claude-sync-push.ps1 to upload your local changes first."
-            exit 0
-        }
-    }
-
     if ($conflictInfo.HasConflict) {
         $resolutions = Resolve-ConflictFiles @($conflictInfo.ConflictFiles) $claudeDir $repoDir $syncDir $lastSync $mergeTmp
+    }
+
+    # Files changed only locally (edited, added or deleted) are newer than the
+    # remote's copy, so pull leaves them for the next push
+    $prefix = Get-SubdirPrefix $repoDir $syncDir
+    foreach ($f in $conflictInfo.LocalChanged) {
+        if ($conflictInfo.ConflictFiles -notcontains $f) {
+            $resolutions[(ConvertTo-ClaudeRelPath $f $prefix)] = 'local'
+        }
     }
 }
 $keep = @($resolutions.Keys | Where-Object { $resolutions[$_] -ne 'remote' })
@@ -135,7 +129,7 @@ if ($deleted.Count -gt 0) {
     Write-Host "Removed  : $($deleted.Count) stale file(s) from $claudeDir."
 }
 if ($keep.Count -gt 0) {
-    Write-Host "Kept     : $($keep.Count) conflicting file(s) as local or merged."
+    Write-Host "Kept     : $($keep.Count) local change(s), not on the remote yet. Run claude-sync-push.ps1 to upload them."
 }
 
 # UPDATE CONFIG
@@ -153,14 +147,3 @@ Save-SyncConfig $config
 Sync-PluginsAfterPull $claudeDir $syncDir
 
 Write-Host "Pull complete."
-
-# Kept and merged files now differ from the remote; until pushed, other
-# machines do not get them
-if ($keep.Count -gt 0) {
-    Write-Host ""
-    if (Confirm-Prompt "Push the $($keep.Count) kept or merged file(s) now?" $true) {
-        & "$PSScriptRoot\claude-sync-push.ps1"
-    } else {
-        Write-Host "Run claude-sync-push.ps1 later to upload them."
-    }
-}
