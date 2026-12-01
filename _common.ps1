@@ -929,8 +929,16 @@ function Invoke-ClaudePlugin {
     param([Parameter(Mandatory)][string[]]$Arguments)
     # Windows PowerShell 5.1 turns native stderr into terminating errors under Stop
     $ErrorActionPreference = 'Continue'
-    $null | & claude plugin @Arguments 2>&1 | ForEach-Object { "$_" } | Out-Host
-    return ($LASTEXITCODE -eq 0)
+    # claude writes UTF-8; the console's legacy code page would garble it (a
+    # check mark shows as "Γ£ö")
+    $oldEncoding = [Console]::OutputEncoding
+    try {
+        try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
+        $null | & claude plugin @Arguments 2>&1 | ForEach-Object { "$_" } | Out-Host
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        try { [Console]::OutputEncoding = $oldEncoding } catch { }
+    }
 }
 
 # Adds the marketplace a plugin id needs, if this machine lacks it, after the
