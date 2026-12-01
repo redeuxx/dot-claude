@@ -56,7 +56,8 @@ if (-not $ClaudeSyncNoticeShown) {
 
 if ($Pull) { Invoke-SyncPull -Force:$Force; exit 0 }
 if ($Push) { Invoke-SyncPush -Overwrite:$Overwrite; exit 0 }
-if ($Init) { Invoke-SyncInit }
+# A cancelled setup leaves no config: nothing to show, so stop here
+if ($Init) { Invoke-SyncInit; if ($null -eq (Load-SyncConfig)) { exit 1 } }
 
 # LOAD CONFIG
 
@@ -92,7 +93,8 @@ $pushedBy = $null
 if ($fetchOk) {
     try {
         $remoteMsg = Invoke-Git $repoDir @('log', '-1', '--format=%s', 'FETCH_HEAD')
-        if ($remoteMsg -match '\bfrom\s+(\S+)') {
+        # Host name characters only: the subject comes from the remote and is printed
+        if ($remoteMsg -match '\bfrom\s+([A-Za-z0-9._-]+)$') {
             $pushedBy = $Matches[1]
         }
     } catch {}

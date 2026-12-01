@@ -53,7 +53,8 @@ done
 
 if [[ "$do_pull" == true ]]; then sync_pull "$force"; exit 0; fi
 if [[ "$do_push" == true ]]; then sync_push "$overwrite"; exit 0; fi
-[[ "$do_init" == true ]] && sync_init
+# A cancelled setup leaves no config: nothing to show, so stop here
+if [[ "$do_init" == true ]]; then sync_init; load_sync_config >/dev/null 2>&1 || exit 1; fi
 
 # LOAD CONFIG
 
@@ -95,7 +96,8 @@ fi
 pushed_by=""
 if [[ "$fetch_ok" == true ]]; then
     remote_msg=$(git -C "$repo_dir" log -1 --format="%s" FETCH_HEAD 2>/dev/null || true)
-    if [[ "$remote_msg" =~ [[:space:]]from[[:space:]]([^[:space:]]+)$ ]]; then
+    # Host name characters only: the subject comes from the remote and is printed
+    if [[ "$remote_msg" =~ [[:space:]]from[[:space:]]([A-Za-z0-9._-]+)$ ]]; then
         pushed_by="${BASH_REMATCH[1]}"
     fi
 fi
@@ -293,7 +295,8 @@ skills_menu() {
     done < <(find "$claude_dir/skills" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -print0 2>/dev/null | sort -z)
     ui_heading "Synced skills:"
     [[ ${#synced[@]} -eq 0 ]] && ui_note "  (none)"
-    for ((i = 0; i < ${#synced[@]}; i++)); do ui_option "$((i + 1))" "${synced[$i]}"; done
+    # Folder names can come from the remote: shown through ui_safe
+    for ((i = 0; i < ${#synced[@]}; i++)); do ui_option "$((i + 1))" "$(ui_safe "${synced[$i]}")"; done
     if [[ ${#not_synced[@]} -gt 0 ]]; then
         echo ""
         ui_heading "Not part of the sync:"
@@ -303,7 +306,7 @@ skills_menu() {
                 .trash) why="skills Claude Code moved to its trash" ;;
                 *)      why="excluded in ~/.claude-sync/config.json" ;;
             esac
-            echo "  $name/  ${UI_DIM}$why${UI_RESET}"
+            echo "  $(ui_safe "$name")/  ${UI_DIM}$why${UI_RESET}"
         done
     fi
     echo ""
@@ -321,7 +324,7 @@ skills_menu() {
     for p in "${_CS_PICKS[@]}"; do chosen+=("${synced[$((p - 1))]}"); done
     echo ""
     ui_warn "This deletes from this machine and the repo:"
-    for name in "${chosen[@]}"; do echo "  $name"; done
+    for name in "${chosen[@]}"; do echo "  $(ui_safe "$name")"; done
     ui_note "Other machines remove them on their next pull. The repo history keeps a copy."
     read -r -p "Delete and push? [y/N] " confirm || confirm=N
     [[ "$confirm" =~ ^[Yy] ]] || { ui_note "Back to the main menu."; return 0; }
@@ -334,7 +337,7 @@ skills_menu() {
         else
             rm -rf -- "$target"
         fi
-        ui_field "Deleted" "$name" "$UI_GREEN"
+        ui_field "Deleted" "$(ui_safe "$name")" "$UI_GREEN"
     done
     push_after_change deletion
     restart_menu

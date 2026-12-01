@@ -19,14 +19,22 @@ ui_heading() { printf '%s%s%s\n' "$UI_BOLD$UI_CYAN" "$*" "$UI_RESET"; }
 ui_ok()      { printf '%s%s%s\n' "$UI_GREEN" "$*" "$UI_RESET"; }
 ui_warn()    { printf '%s%s%s\n' "$UI_YELLOW" "$*" "$UI_RESET"; }
 ui_note()    { printf '%s%s%s\n' "$UI_DIM" "$*" "$UI_RESET"; }
-# Always to stderr, colored only when stderr is a terminal
+# Messages for stderr: colored only when stderr itself is a terminal, so a
+# redirected log gets plain text
+_ui_err_color() { [[ -t 2 && -z "${NO_COLOR:-}" ]]; }
 ui_error() {
-    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+    if _ui_err_color; then
         printf '\033[1;31mError:\033[0m %s\n' "$*" >&2
     else
         printf 'Error: %s\n' "$*" >&2
     fi
 }
+ui_warn_err() {
+    if _ui_err_color; then printf '\033[33m%s\033[0m\n' "$*" >&2; else printf '%s\n' "$*" >&2; fi
+}
+# Prints $1 with control characters (C0, DEL, UTF-8 C1) as '?', for names
+# from the repo that must not drive the terminal. Display only.
+ui_safe() { printf '%s' "$1" | tr '\n' '?' | LC_ALL=C sed $'s/[\001-\037\177]/?/g; s/\302[\200-\237]/?/g'; }
 # A menu line: "  [key] text", the text optionally in a color.
 # Args: key text [color]
 ui_option() { printf '  %s[%s]%s %s%s%s\n' "$UI_BOLD$UI_CYAN" "$1" "$UI_RESET" "${3:-}" "$2" "$UI_RESET"; }
@@ -657,7 +665,7 @@ resolve_conflict_files() {
         while true; do
             # No input left (EOF): stop rather than loop forever
             if ! read -r -p "[M]erge / [L]ocal / [R]emote / [D]iff " response </dev/tty; then
-                ui_warn "No input for conflict resolution; nothing was changed." >&2
+                ui_warn_err "No input for conflict resolution; nothing was changed."
                 exit 1
             fi
             if [[ "$response" =~ ^[Ll] ]]; then
@@ -724,12 +732,14 @@ show_script_update_notice() {
     read -r ahead behind <<< "$counts" || return 0
     [[ "$ahead" =~ ^[0-9]+$ && "$behind" =~ ^[0-9]+$ ]] || return 0
     (( behind > 0 )) || return 0
+    local y='' r=''
+    _ui_err_color && { y=$'\033[33m'; r=$'\033[0m'; }
     if (( ahead > 0 )); then
         printf '%sScript updates available:%s %s new commit(s) upstream, but your checkout also has %s local commit(s).\n  Merge or rebase in "%s" to update.\n\n' \
-            "$UI_YELLOW" "$UI_RESET" "$behind" "$ahead" "$script_dir" >&2
+            "$y" "$r" "$behind" "$ahead" "$script_dir" >&2
     else
         printf '%sScript updates available:%s %s new commit(s) upstream. To update, run:\n  git -C "%s" pull --ff-only\n\n' \
-            "$UI_YELLOW" "$UI_RESET" "$behind" "$script_dir" >&2
+            "$y" "$r" "$behind" "$script_dir" >&2
     fi
     return 0
 }
@@ -822,7 +832,7 @@ _load_plugin_state() {
         _CS_LOCAL_PLUGINS=$(get_local_plugins "$claude_dir" 2>/dev/null); then
         return 0
     fi
-    ui_warn "Warning: plugin sync skipped, $sync_dir/$PLUGINS_FILE or this machine's plugin files are not valid JSON." >&2
+    ui_warn_err "Warning: plugin sync skipped, $sync_dir/$PLUGINS_FILE or this machine's plugin files are not valid JSON."
     return 1
 }
 
