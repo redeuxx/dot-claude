@@ -27,16 +27,16 @@ If a required tool is missing, the scripts will print platform-specific install 
 
 ## First-Time Setup
 
-Run this once per machine:
+Run `claude-sync` on the new machine. When it is not set up yet, it offers to run setup:
 
 ```powershell
 # Windows
-.\claude-sync-init.ps1
+.\claude-sync.ps1
 ```
 
 ```bash
 # Linux / macOS
-bash claude-sync-init.sh
+bash claude-sync.sh
 ```
 
 You will be prompted for:
@@ -44,11 +44,9 @@ You will be prompted for:
 - **Repo URL**: your private GitHub repo (e.g. `https://github.com/you/claude-settings.git`)
 - **Subdirectory**: an optional path within the repo to sync into (e.g. `claude`). Leave blank to use the repo root.
 
-The script clones the repo to `~/.claude-sync/repo/` and writes a local config to `~/.claude-sync/config.json`.
+Setup clones the repo to `~/.claude-sync/repo/` and writes a local config to `~/.claude-sync/config.json`, then goes straight on to the menu for the first sync: **Pull** takes the repo's settings (from another machine), **Push** uploads this machine's (offered alone when the repo is brand new and empty).
 
-If the repo is brand new (empty), run push first. If it already has settings from another machine, run pull first.
-
-Re-running init on a machine that is already configured will prompt before overwriting.
+To set a machine up again later, run `claude-sync -Init` / `claude-sync.sh --init`. It asks before replacing the existing config and repo clone.
 
 ## Usage
 
@@ -96,14 +94,16 @@ After you confirm, the folders are deleted here and a push sends the deletion. O
 
 ### Download settings from GitHub
 
+Menu option [2], or directly (no menu, e.g. for a scheduled task):
+
 ```powershell
 # Windows
-.\claude-sync-pull.ps1 [-Force]
+.\claude-sync.ps1 -Pull [-Force]
 ```
 
 ```bash
 # Linux / macOS
-bash claude-sync-pull.sh [--force]
+bash claude-sync.sh --pull [--force]
 ```
 
 Fetches the latest commits and copies the synced files into `~/.claude`. Files in `~/.claude` that no longer exist in the repo are removed. Files you changed only locally since the last sync (edited, added or deleted) are left alone, so your next push uploads them. If both local and remote have changed the same file since the last sync, you choose for each such file whether to merge, keep yours or take the remote's (see [Conflict Resolution](#conflict-resolution)).
@@ -112,14 +112,16 @@ Use `-Force` / `--force` to re-copy all files even when the remote commit matche
 
 ### Upload local settings to GitHub
 
+Menu option [3], or directly (no menu):
+
 ```powershell
 # Windows
-.\claude-sync-push.ps1 [-Overwrite]
+.\claude-sync.ps1 -Push [-Overwrite]
 ```
 
 ```bash
 # Linux / macOS
-bash claude-sync-push.sh [--overwrite]
+bash claude-sync.sh --push [--overwrite]
 ```
 
 Copies the synced files from `~/.claude` into the local repo clone, removes any repo files that no longer exist locally, commits with a timestamp and machine name, and pushes to GitHub.
@@ -230,19 +232,7 @@ Nothing is updated automatically. The check is skipped silently when offline, wh
 
 ## Typical Workflow
 
-**Setting up a new machine:**
-
-```powershell
-# Windows
-.\claude-sync-init.ps1
-.\claude-sync-pull.ps1
-```
-
-```bash
-# Linux / macOS
-bash claude-sync-init.sh
-bash claude-sync-pull.sh
-```
+**Setting up a new machine:** run `claude-sync`, accept setup, then choose Pull in the menu.
 
 **Day to day (before and after making changes):**
 
@@ -256,4 +246,6 @@ bash claude-sync-pull.sh
 bash claude-sync.sh
 ```
 
-It shows what changed on each side and offers to pull, push or both.
+It shows what changed on each side and a menu to pull, push or both.
+
+**Upgrading from the separate scripts:** `claude-sync-init`, `claude-sync-pull` and `claude-sync-push` are now part of `claude-sync` (`-Init`, `-Pull`, `-Push`). Update anything that called them by name, such as a scheduled task.

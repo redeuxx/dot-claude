@@ -1,22 +1,38 @@
 # Requires -Version 5.1
-# claude-sync.ps1 - The default command: show what differs between local ~/.claude
-# and the remote repo, then offer to pull or push.
-# Changes nothing itself until you pick an action (or delete skills with -Skills).
+# claude-sync.ps1 - Syncs ~/.claude with a git repo. Without a switch it shows
+# what differs between this machine and the remote, then a menu of what can be
+# done now. Changes nothing until you pick an action.
 #
 # USAGE:
 #   .\claude-sync.ps1 [-Verbose] [-Skills]
+#   .\claude-sync.ps1 -Pull [-Force]
+#   .\claude-sync.ps1 -Push [-Overwrite]
+#   .\claude-sync.ps1 -Init
 #
 # OPTIONS:
-#   -Verbose  List each changed file instead of just the count.
-#   -Skills   List the synced skills and offer to delete some (from this
-#             machine and the repo); only when fully in sync with the remote.
+#   -Verbose    List each changed file instead of just the count.
+#   -Skills     List the synced skills and offer to delete some (from this
+#               machine and the repo); only when fully in sync with the remote.
+#   -Pull       Pull only, no menu (e.g. for a scheduled task).
+#   -Force      With -Pull: re-copy all files even if the remote matches the
+#               last sync.
+#   -Push       Push only, no menu.
+#   -Overwrite  With -Push: when the remote has new commits, push without
+#               asking; your files replace the remote's.
+#   -Init       Set this machine up again (repo URL, clone, config), then show
+#               the menu. A machine that is not set up is offered this anyway.
 #
 # NOTE: You may need to allow script execution first:
 #   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 param(
     [switch]$Verbose,
-    [switch]$Skills
+    [switch]$Skills,
+    [switch]$Pull,
+    [switch]$Force,
+    [switch]$Push,
+    [switch]$Overwrite,
+    [switch]$Init
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,15 +41,28 @@ $ErrorActionPreference = 'Stop'
 # would turn those into errors. Applies to this script's scope only.
 Set-StrictMode -Off
 . "$PSScriptRoot\_common.ps1"
-Show-ScriptUpdateNotice $PSScriptRoot
+# Once per run: the menu starts pull and push as child runs of this script,
+# which see this variable through PowerShell's scope chain
+if (-not $ClaudeSyncNoticeShown) {
+    Show-ScriptUpdateNotice $PSScriptRoot
+    $ClaudeSyncNoticeShown = $true
+}
+
+# SINGLE ACTIONS
+
+if ($Pull) { Invoke-SyncPull -Force:$Force; exit 0 }
+if ($Push) { Invoke-SyncPush -Overwrite:$Overwrite; exit 0 }
+if ($Init) { Invoke-SyncInit }
 
 # LOAD CONFIG
 
 $config = Load-SyncConfig
 if ($null -eq $config) {
     Write-Host "Not set up on this machine yet."
-    if (Confirm-Prompt "Run setup (claude-sync-init.ps1) now?") { & "$PSScriptRoot\claude-sync-init.ps1" }
-    exit 0
+    if (-not (Confirm-Prompt "Run setup now?")) { exit 0 }
+    Invoke-SyncInit
+    $config = Load-SyncConfig
+    if ($null -eq $config) { exit 1 }
 }
 
 $claudeDir  = $config.claudeDir
@@ -102,7 +131,7 @@ if ($fetchOk) {
             if ($remoteChanged.Count -eq 0) {
                 Write-Host "Remote : nothing to pull"
             } else {
-                Write-Host "Remote : $($remoteChanged.Count) file(s) changed -> run .\claude-sync-pull.ps1"
+                Write-Host "Remote : $($remoteChanged.Count) file(s) changed"
                 if ($Verbose) {
                     foreach ($f in $remoteChanged) { Write-Host "  [remote] $f" }
                 }
@@ -128,7 +157,7 @@ if ($null -eq $lastSync -or $lastSync -eq '') {
         if ($localChanged.Count -eq 0) {
             Write-Host "Local  : nothing to push"
         } else {
-            Write-Host "Local  : $($localChanged.Count) file(s) changed -> run .\claude-sync-push.ps1"
+            Write-Host "Local  : $($localChanged.Count) file(s) changed"
             if ($Verbose) {
                 foreach ($f in $localChanged) { Write-Host "  [local] $f" }
             }
@@ -158,8 +187,8 @@ if ($null -ne $remotePluginsText) {
         if ($pluginDiffs.Count -eq 0) {
             Write-Host "Plugins: match the shared list"
         } else {
-            if ($pluginAsk.Count -gt 0) { Write-Host "Plugins: $($pluginAsk.Count) difference(s) to review -> run .\claude-sync-pull.ps1" }
-            if ($pluginPush.Count -gt 0) { Write-Host "Plugins: $($pluginPush.Count) local change(s) -> run .\claude-sync-push.ps1" }
+            if ($pluginAsk.Count -gt 0) { Write-Host "Plugins: $($pluginAsk.Count) difference(s) to review (pull asks about them)" }
+            if ($pluginPush.Count -gt 0) { Write-Host "Plugins: $($pluginPush.Count) local change(s) to push" }
             if ($Verbose) {
                 foreach ($d in $pluginDiffs) {
                     Write-Host "  [plugin] $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
@@ -170,7 +199,7 @@ if ($null -ne $remotePluginsText) {
         Write-Host "Plugins: could not determine (error: $_)"
     }
 } else {
-    Write-Host "Plugins: no shared plugin list yet -> run .\claude-sync-push.ps1 to create one"
+    Write-Host "Plugins: no shared plugin list yet (the next push creates it)"
 }
 
 # CONFLICT SUMMARY
@@ -244,7 +273,7 @@ function Invoke-SkillsMenu {
         }
         Write-Host "Deleted  : $($d.Name)"
     }
-    try { & "$PSScriptRoot\claude-sync-push.ps1" } catch { Write-Host "Push failed: $_" }
+    try { & "$PSScriptRoot\claude-sync.ps1" -Push } catch { Write-Host "Push failed: $_" }
     if ((Load-SyncConfig).lastSyncCommit -eq $lastSync) {
         Write-Host "The push did not complete; the deletion stays here and goes up with your next push."
     }
@@ -261,6 +290,16 @@ if ($Skills) { Invoke-SkillsMenu }
 $canPull = $fetchOk -and ($remoteChanged.Count -gt 0 -or $pluginAsk.Count -gt 0)
 $canPush = $fetchOk -and ($localChanged.Count -gt 0 -or $pluginPush.Count -gt 0)
 $anyChange = $remoteChanged.Count -gt 0 -or $localChanged.Count -gt 0 -or $pluginAsk.Count -gt 0 -or $pluginPush.Count -gt 0
+# First sync after setup: nothing to compare against, so either direction is
+# offered (pull only when the repo has something), and not both in a row
+$firstSync = $fetchOk -and ($null -eq $lastSync -or $lastSync -eq '')
+$repoHasContent = $false
+if ($firstSync) {
+    try { $null = Get-RemoteHeadCommit $repoDir; $repoHasContent = $true } catch { }
+    $canPull = $repoHasContent
+    $canPush = $true
+}
+$canBoth = $canPull -and $canPush -and -not $firstSync
 
 # Shown again after a diff or a file list, which can scroll it out of view
 while ($true) {
@@ -270,16 +309,19 @@ while ($true) {
         Write-Host ""
     }
     Write-Host "What next?"
-    if ($canPull -and $canPush) {
+    if ($canBoth) {
         if ($hasConflicts) { Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push" }
         else { Write-Host "  [1] Pull, then push" }
     }
     if ($canPull) {
-        if ($canPush) { Write-Host "  [2] Pull only (your local changes are kept for a later push)" }
+        if ($firstSync) { Write-Host "  [2] Pull (first sync: replace this machine's synced files with the repo's)" }
+        elseif ($canPush) { Write-Host "  [2] Pull only (your local changes are kept for a later push)" }
         else { Write-Host "  [2] Pull" }
     }
     if ($canPush) {
-        if ($remoteChanged.Count -gt 0) { Write-Host "  [3] Push only (overwrites the remote's changes made on other machines)" }
+        if ($firstSync -and $repoHasContent) { Write-Host "  [3] Push (first sync: replace the repo's files with this machine's)" }
+        elseif ($firstSync) { Write-Host "  [3] Push (first sync: upload this machine's files)" }
+        elseif ($remoteChanged.Count -gt 0) { Write-Host "  [3] Push only (overwrites the remote's changes made on other machines)" }
         elseif ($canPull) { Write-Host "  [3] Push only" }
         else { Write-Host "  [3] Push" }
     }
@@ -291,17 +333,17 @@ while ($true) {
     $choice = "$(Read-Host "Choice [Q]")".Trim().ToUpperInvariant()
     Write-Host ""
     if ($choice -eq '' -or $choice -eq 'Q') { Write-Host "No action taken."; break }
-    if ($choice -eq '1' -and $canPull -and $canPush) {
-        & "$PSScriptRoot\claude-sync-pull.ps1"
-        & "$PSScriptRoot\claude-sync-push.ps1"
+    if ($choice -eq '1' -and $canBoth) {
+        & "$PSScriptRoot\claude-sync.ps1" -Pull
+        & "$PSScriptRoot\claude-sync.ps1" -Push
         break
     }
-    if ($choice -eq '2' -and $canPull) { & "$PSScriptRoot\claude-sync-pull.ps1"; break }
+    if ($choice -eq '2' -and $canPull) { & "$PSScriptRoot\claude-sync.ps1" -Pull; break }
     if ($choice -eq '3' -and $canPush) {
         # The user picked the option that says it overwrites; otherwise push
         # asks itself when the remote turns out to be ahead
-        if ($remoteChanged.Count -gt 0) { & "$PSScriptRoot\claude-sync-push.ps1" -Overwrite }
-        else { & "$PSScriptRoot\claude-sync-push.ps1" }
+        if ($remoteChanged.Count -gt 0) { & "$PSScriptRoot\claude-sync.ps1" -Push -Overwrite }
+        else { & "$PSScriptRoot\claude-sync.ps1" -Push }
         break
     }
     if ($choice -eq 'D' -and $hasConflicts) {

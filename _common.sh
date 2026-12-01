@@ -974,7 +974,7 @@ sync_plugins_after_pull() {
     _save_pull_plugin_state "$claude_dir" "$remote" "$(_json_array "${hold_ids[@]+"${hold_ids[@]}"}")" \
         "$(_json_array "${never_ids[@]+"${never_ids[@]}"}")" "$(_json_array "${push_ids[@]+"${push_ids[@]}"}")"
     if [[ ${#push_ids[@]} -gt 0 ]]; then
-        echo "Run claude-sync-push.sh to send kept plugins back to the shared list."
+        echo "Run claude-sync.sh --push to send kept plugins back to the shared list."
     fi
     echo "Plugin changes take effect in new Claude Code sessions."
     return 0
@@ -1000,4 +1000,423 @@ _save_pull_plugin_state() {
             reduce $hold[] as $id (.; if $local[$id] == null then del(.[$id]) else .[$id] = $local[$id] end)
             | del(.[$push[]]))' <<< "$config")
     save_sync_config "$config"
+}
+
+# SYNC ACTIONS
+# The bodies of claude-sync --init, --pull and --push. Each is the whole action
+# of one claude-sync run, so xit ends that run; the menu starts them as
+# child runs (bash claude-sync.sh --pull), which keeps an early exit contained.
+
+# First-run setup: prompt for repo URL, clone, write config.
+sync_init() {
+    # CHECKS
+
+    assert_jq_available
+    assert_git_available
+
+    assert_gh_available
+    assert_gh_authenticated
+
+    # RE-INIT WARNING
+
+    if load_sync_config > /dev/null 2>&1; then
+        echo "Config already exists at $(get_sync_config_path)."
+        echo "Re-running init will re-clone the repo and overwrite the current config."
+        if ! confirm_prompt "Continue?"; then
+            echo "Aborted."
+            exit 0
+        fi
+    fi
+
+    # REPO URL
+
+    repo_url=""
+    while [[ -z "$repo_url" ]]; do
+        read -r -p "Enter the GitHub repo URL (e.g. https://github.com/user/repo.git): " repo_url </dev/tty
+        repo_url="${repo_url## }"
+        repo_url="${repo_url%% }"
+        if [[ -z "$repo_url" ]]; then
+            echo "Repo URL cannot be empty."
+        fi
+    done
+
+    # REPO SUBDIR
+
+    read -r -p "Subdirectory in repo to sync into (leave blank for root): " raw_subdir </dev/tty
+    repo_subdir="${raw_subdir## }"
+    repo_subdir="${repo_subdir%% }"
+    repo_subdir="${repo_subdir#/}"
+    repo_subdir="${repo_subdir%/}"
+
+    # RESOLVE PATHS
+
+    claude_dir="$(get_claude_dir)"
+    repo_dir="$(get_repo_dir)"
+    if [[ -n "$repo_subdir" ]]; then
+        sync_dir="$repo_dir/$repo_subdir"
+    else
+        sync_dir="$repo_dir"
+    fi
+    sync_root="$(dirname "$repo_dir")"
+
+    echo ""
+    echo "Claude dir : $claude_dir"
+    echo "Repo cache : $repo_dir"
+    [[ -n "$repo_subdir" ]] && echo "Sync subdir: $repo_subdir"
+    echo "Config     : $(get_sync_config_path)"
+    echo ""
+
+    # ENSURE SYNC ROOT EXISTS
+
+    mkdir -p "$sync_root"
+
+    # HANDLE EXISTING REPO DIR
+
+    if [[ -d "$repo_dir" ]]; then
+        echo "Repo dir already exists: $repo_dir"
+        if confirm_prompt "Delete and re-clone?"; then
+            rm -rf "$repo_dir"
+        else
+            echo "Aborted."
+            exit 1
+        fi
+    fi
+
+    # CLONE
+
+    echo "Cloning $repo_url ..."
+    if ! git clone "$repo_url" "$repo_dir"; then
+        echo "Error: git clone failed." >&2
+        exit 1
+    fi
+
+    # CREATE .gitattributes IF REPO IS EMPTY (normalise line endings)
+    # Only a brand-new repo with no commits gets one; an existing repo keeps
+    # its own, which a later push would otherwise overwrite.
+
+    local is_empty=false
+    git -C "$repo_dir" rev-parse --verify --quiet HEAD > /dev/null 2>&1 || is_empty=true
+    if [[ "$is_empty" == true ]]; then
+        printf '* text=auto\n' > "$repo_dir/.gitattributes"
+        echo "Created .gitattributes in empty repo (line-ending normalisation)."
+    fi
+
+    # ENSURE SYNC SUBDIR EXISTS IN REPO
+
+    if [[ -n "$repo_subdir" && ! -d "$sync_dir" ]]; then
+        mkdir -p "$sync_dir"
+        echo "Created sync subdirectory: $repo_subdir"
+    fi
+
+    # WRITE CONFIG
+    # No sync baseline yet: init clones but copies nothing into .claude, so the
+    # first pull or push starts from scratch.
+
+    config=$(jq -n \
+        --arg repoUrl    "$repo_url" \
+        --arg repoSubdir "$repo_subdir" \
+        --arg repoDir    "$repo_dir" \
+        --arg claudeDir  "$claude_dir" \
+        --args \
+        '{
+            repoUrl:        $repoUrl,
+            repoSubdir:     $repoSubdir,
+            repoDir:        $repoDir,
+            claudeDir:      $claudeDir,
+            lastSyncCommit: null,
+            lastSyncTime:   null,
+            includes:       $ARGS.positional,
+            exclusions:     ["*.log"]
+        }' "${DEFAULT_INCLUDES[@]}")
+
+    save_sync_config "$config"
+
+    echo ""
+    echo "Init complete."
+    if [[ "$is_empty" == true ]]; then
+        echo "The repo is empty, so the first sync is a push of this machine's files."
+    else
+        echo "The repo has content: pull to start from it, or push to replace it with this machine's files."
+    fi
+    echo ""
+}
+
+# Fetch the remote repo and sync its contents into ~/.claude.
+# Arg: force (true re-copies all files even if the remote matches the last sync).
+sync_pull() {
+    local force="${1:-false}"
+
+    # LOAD CONFIG
+
+    if ! config=$(load_sync_config 2>/dev/null); then
+        echo "Error: Not set up yet. Run claude-sync.sh --init first." >&2
+        exit 1
+    fi
+
+    claude_dir=$(jq -r '.claudeDir'             <<< "$config")
+    repo_dir=$(jq -r   '.repoDir'              <<< "$config")
+    repo_subdir=$(jq -r '.repoSubdir // ""'     <<< "$config")
+    last_sync=$(jq -r   '.lastSyncCommit // ""' <<< "$config")
+
+    if [[ -n "$repo_subdir" ]]; then
+        sync_dir="$repo_dir/$repo_subdir"
+    else
+        sync_dir="$repo_dir"
+    fi
+
+    load_sync_filter "$config"
+
+    assert_git_available
+    assert_jq_available
+
+    # FETCH
+
+    echo "Fetching from remote..."
+    invoke_git "$repo_dir" fetch origin > /dev/null
+
+    # CHECK IF REMOTE HAS ANYTHING NEW
+
+    if ! remote_head=$(get_remote_head_commit "$repo_dir" 2>/dev/null); then
+        echo "Error: Could not determine remote HEAD. The repo may be empty or unreachable." >&2
+        exit 1
+    fi
+    remote_head="${remote_head// /}"
+
+    if [[ "$remote_head" == "$last_sync" && "$force" == false ]]; then
+        echo "Already up to date."
+        sync_plugins_after_pull "$claude_dir" "$sync_dir"
+        exit 0
+    fi
+
+    # CONFLICT DETECTION
+
+    # Merged copies wait here until they are written to .claude; holds copies of
+    # synced files, so it is always removed
+    merge_tmp=$(mktemp -d)
+    trap 'rm -rf "$merge_tmp"' EXIT
+
+    _CS_KEEP=()
+    _CS_MERGED_FROM=()
+    _CS_MERGED_TO=()
+
+    if [[ -n "$last_sync" && -d "$claude_dir" ]]; then
+        echo "Checking for conflicts..."
+        test_conflict_exists "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync"
+
+        if [[ "$_CS_HAS_CONFLICT" == true ]]; then
+            resolve_conflict_files "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync" "$merge_tmp" "${_CS_CONFLICT_FILES[@]}"
+        fi
+
+        # Files changed only locally (edited, added or deleted) are newer than the
+        # remote's copy, so pull leaves them for the next push
+        prefix=$(get_subdir_prefix "$repo_dir" "$sync_dir")
+        for f in "${_CS_LOCAL_CHANGED[@]+"${_CS_LOCAL_CHANGED[@]}"}"; do
+            _in_list "$f" "${_CS_CONFLICT_FILES[@]+"${_CS_CONFLICT_FILES[@]}"}" && continue
+            rel=$(to_claude_rel "$f" "$prefix") && _CS_KEEP+=("$rel")
+        done
+    fi
+
+    # OVERWRITE PROTECTION (first sync or user hasn't been asked yet)
+
+    if [[ -d "$claude_dir" ]]; then
+        if [[ -z "$last_sync" ]]; then
+            echo ""
+            echo "WARNING: $claude_dir already exists and no previous sync baseline was found."
+            if ! confirm_prompt "Overwrite files in $claude_dir with repo contents?"; then
+                echo "Aborted."
+                exit 0
+            fi
+        fi
+    else
+        mkdir -p "$claude_dir"
+    fi
+
+    # MERGE REPO TO REMOTE HEAD
+
+    if ! invoke_git "$repo_dir" merge --ff-only FETCH_HEAD > /dev/null 2>&1; then
+        # Fast-forward failed (diverged history) - reset hard; the repo is only a
+        # mirror, and kept or merged files are pushed from .claude afterwards.
+        echo "Fast-forward merge not possible; resetting to remote HEAD..."
+        invoke_git "$repo_dir" reset --hard FETCH_HEAD > /dev/null
+    fi
+
+    # COPY REPO -> .CLAUDE
+
+    copied=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && copied+=("$line")
+    done < <(copy_repo_to_claude "$sync_dir" "$claude_dir" "${_CS_KEEP[@]+"${_CS_KEEP[@]}"}")
+
+    deleted=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && deleted+=("$line")
+    done < <(remove_stale_claude_files "$claude_dir" "$sync_dir" "${_CS_KEEP[@]+"${_CS_KEEP[@]}"}")
+
+    # Files resolved as local stay untouched; merged ones get the merged copy
+    for ((i = 0; i < ${#_CS_MERGED_TO[@]}; i++)); do
+        mkdir -p "$(dirname "$claude_dir/${_CS_MERGED_TO[$i]}")"
+        cp -f "${_CS_MERGED_FROM[$i]}" "$claude_dir/${_CS_MERGED_TO[$i]}"
+    done
+
+    echo "Pulled   : ${#copied[@]} file(s) to $claude_dir."
+    if [[ ${#deleted[@]} -gt 0 ]]; then
+        echo "Removed  : ${#deleted[@]} stale file(s) from $claude_dir."
+    fi
+    if [[ ${#_CS_KEEP[@]} -gt 0 ]]; then
+        echo "Kept     : ${#_CS_KEEP[@]} local change(s), not on the remote yet. Run claude-sync.sh --push to upload them."
+    fi
+
+    # UPDATE CONFIG
+
+    now=$(date '+%Y-%m-%dT%H:%M:%S%z')
+    config=$(jq --arg commit "$remote_head" --arg time "$now" \
+        '.lastSyncCommit = $commit | .lastSyncTime = $time' <<< "$config")
+    save_sync_config "$config"
+
+    # PLUGINS
+
+    sync_plugins_after_pull "$claude_dir" "$sync_dir"
+
+    echo "Pull complete."
+}
+
+# Copy ~/.claude to the repo, commit, and push.
+# Arg: overwrite (true pushes without asking when the remote has new commits).
+sync_push() {
+    local overwrite="${1:-false}"
+
+    # LOAD CONFIG
+
+    if ! config=$(load_sync_config 2>/dev/null); then
+        echo "Error: Not set up yet. Run claude-sync.sh --init first." >&2
+        exit 1
+    fi
+
+    claude_dir=$(jq -r '.claudeDir'             <<< "$config")
+    repo_dir=$(jq -r   '.repoDir'              <<< "$config")
+    repo_subdir=$(jq -r '.repoSubdir // ""'     <<< "$config")
+    last_sync=$(jq -r   '.lastSyncCommit // ""' <<< "$config")
+
+    if [[ -n "$repo_subdir" ]]; then
+        sync_dir="$repo_dir/$repo_subdir"
+    else
+        sync_dir="$repo_dir"
+    fi
+
+    load_sync_filter "$config"
+
+    assert_git_available
+    assert_jq_available
+
+    # CHECK .CLAUDE EXISTS
+
+    if [[ ! -d "$claude_dir" ]]; then
+        echo "Error: .claude directory not found at $claude_dir" >&2
+        exit 1
+    fi
+
+    # CHECK IF REMOTE IS AHEAD
+
+    echo "Fetching remote status..."
+    remote_head=""
+    # Offline: stop before committing, so no local-only commit is left behind
+    # that a later push would not send. Nothing has been changed at this point.
+    if ! invoke_git "$repo_dir" fetch origin > /dev/null 2>&1; then
+        echo "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
+        exit 1
+    fi
+    # An empty remote has no head yet: that is the first push, not an error
+    if remote_head=$(get_remote_head_commit "$repo_dir" 2>/dev/null); then
+        remote_head="${remote_head// /}"
+    else
+        remote_head=""
+    fi
+
+    if [[ -n "$remote_head" && -n "$last_sync" && "$remote_head" != "$last_sync" ]]; then
+        if [[ "$overwrite" == false ]]; then
+            echo ""
+            echo "Remote has new commits since your last sync."
+            echo "  [1] Pull first, then push (default): conflicts are resolved file by file"
+            echo "  [2] Push anyway: your files replace the remote's, including changes made on other machines"
+            echo "  [3] Abort"
+            # No terminal or no input left: abort, nothing changes
+            read -r -p "Choice [1]: " choice </dev/tty || choice=3
+            case "${choice:-1}" in
+                1)
+                    bash "$0" --pull || exit 1
+                    # Start over: the sync baseline now matches the remote
+                    exec bash "$0" --push
+                    ;;
+                2) ;;
+                *)
+                    echo "Aborted."
+                    exit 0
+                    ;;
+            esac
+        fi
+        # Build the commit on top of the remote tip so the push fast-forwards:
+        # local .claude wins for synced files and remote history is kept (no
+        # force push).
+        invoke_git "$repo_dir" reset --hard FETCH_HEAD > /dev/null
+    fi
+
+    # STAGE FILES
+
+    echo "Copying $claude_dir to repo..."
+    copied=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && copied+=("$line")
+    done < <(copy_claude_to_repo "$claude_dir" "$sync_dir")
+
+    deleted=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && deleted+=("$line")
+    done < <(remove_stale_repo_files "$sync_dir" "$claude_dir")
+
+    if [[ ${#copied[@]} -gt 0 || ${#deleted[@]} -gt 0 ]]; then
+        echo "  Staged   : ${#copied[@]} file(s)"
+        echo "  Removed  : ${#deleted[@]} stale file(s)"
+    fi
+    write_plugin_list "$claude_dir" "$sync_dir" "$config"
+
+    # CHECK FOR ACTUAL GIT CHANGES
+
+    status=$(invoke_git "$repo_dir" status --porcelain)
+    if [[ -z "$status" ]]; then
+        echo "Nothing to commit - local .claude already matches the repo."
+        save_plugin_baseline "$claude_dir" "$sync_dir"
+        exit 0
+    fi
+
+    # COMMIT
+
+    invoke_git "$repo_dir" add -A > /dev/null
+    timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    invoke_git "$repo_dir" commit -m "sync: $timestamp from $(hostname)" > /dev/null
+    echo "Committed."
+
+    # PUSH
+
+    echo "Pushing to remote..."
+    if ! invoke_git "$repo_dir" push origin > /dev/null 2>&1; then
+        # First push to an empty repo needs --set-upstream.
+        branch=$(invoke_git "$repo_dir" branch --show-current)
+        branch="${branch// /}"
+        [[ -z "$branch" ]] && branch="main"
+        if ! invoke_git "$repo_dir" push --set-upstream origin "$branch" > /dev/null; then
+            echo "Error: Push failed." >&2
+            exit 1
+        fi
+    fi
+
+    # UPDATE CONFIG
+
+    new_commit=$(get_repo_current_commit "$repo_dir")
+    now=$(date '+%Y-%m-%dT%H:%M:%S%z')
+    config=$(jq --arg commit "$new_commit" --arg time "$now" \
+        '.lastSyncCommit = $commit | .lastSyncTime = $time' <<< "$config")
+    save_sync_config "$config"
+    save_plugin_baseline "$claude_dir" "$sync_dir"
+
+    echo "Push complete."
 }

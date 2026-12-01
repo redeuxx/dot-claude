@@ -1096,7 +1096,414 @@ function Sync-PluginsAfterPull {
 
     Save-PullPluginState $ClaudeDir $remote $hold.ToArray() $never.ToArray() $push.ToArray()
     if ($push.Count -gt 0) {
-        Write-Host "Run claude-sync-push.ps1 to send kept plugins back to the shared list."
+        Write-Host "Run claude-sync -Push to send kept plugins back to the shared list."
     }
     Write-Host "Plugin changes take effect in new Claude Code sessions."
+}
+
+# SYNC ACTIONS
+# The bodies of claude-sync -Init, -Pull and -Push. Each is the whole action
+# of one claude-sync run, so xit ends that run; the menu starts them as
+# child runs (& claude-sync.ps1 -Pull), which keeps an early exit contained.
+
+# First-run setup: prompt for repo URL, clone, write config.
+function Invoke-SyncInit {
+    # CHECKS
+
+    Assert-GitAvailable
+
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        Write-Host "GitHub CLI (gh) is required but was not found on this machine."
+        Write-Host ""
+        Write-Host "Download it from: https://cli.github.com/"
+        Write-Host ""
+        Write-Host "After installing, run: gh auth login"
+        exit 1
+    }
+
+    Assert-GhAuthenticated
+
+    # RE-INIT WARNING
+
+    $existing = Load-SyncConfig
+    if ($null -ne $existing) {
+        Write-Host "Config already exists at $(Get-SyncConfigPath)."
+        Write-Host "Re-running init will re-clone the repo and overwrite the current config."
+        if (-not (Confirm-Prompt "Continue?")) {
+            Write-Host "Aborted."
+            exit 0
+        }
+    }
+
+    # REPO URL
+
+    $repoUrl = ''
+    while ($repoUrl -eq '') {
+        $repoUrl = (Read-Host "Enter the GitHub repo URL (e.g. https://github.com/user/repo.git)").Trim()
+        if ($repoUrl -eq '') {
+            Write-Host "Repo URL cannot be empty."
+        }
+    }
+
+    # REPO SUBDIR
+
+    $rawSubdir  = (Read-Host "Subdirectory in repo to sync into (leave blank for root)").Trim()
+    $repoSubdir = if ($rawSubdir -ne '') { $rawSubdir.Trim('/\').Replace('\', '/') } else { '' }
+
+    # RESOLVE PATHS
+
+    $claudeDir = Get-ClaudeDir
+    $repoDir   = Get-RepoDir
+    $syncDir   = if ($repoSubdir -ne '') { Join-Path $repoDir $repoSubdir.Replace('/', '\') } else { $repoDir }
+    $syncRoot  = Split-Path $repoDir -Parent
+
+    Write-Host ""
+    Write-Host "Claude dir : $claudeDir"
+    Write-Host "Repo cache : $repoDir"
+    if ($repoSubdir -ne '') {
+        Write-Host "Sync subdir: $repoSubdir"
+    }
+    Write-Host "Config     : $(Get-SyncConfigPath)"
+    Write-Host ""
+
+    # ENSURE SYNC ROOT EXISTS
+
+    if (-not (Test-Path $syncRoot)) {
+        New-Item -ItemType Directory -Path $syncRoot -Force | Out-Null
+    }
+
+    # HANDLE EXISTING REPO DIR
+
+    if (Test-Path $repoDir) {
+        Write-Host "Repo dir already exists: $repoDir"
+        if (Confirm-Prompt "Delete and re-clone?") {
+            Remove-Item $repoDir -Recurse -Force
+        } else {
+            Write-Host "Aborted."
+            exit 1
+        }
+    }
+
+    # CLONE
+
+    Write-Host "Cloning $repoUrl ..."
+    & git clone $repoUrl $repoDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "git clone failed."
+        exit 1
+    }
+
+    # CREATE .gitattributes IF REPO IS EMPTY (normalise line endings)
+    # Only a brand-new repo with no commits gets one; an existing repo keeps
+    # its own, which a later push would otherwise overwrite.
+
+    $isEmpty = $false
+    try { Invoke-Git $repoDir @('rev-parse', '--verify', '--quiet', 'HEAD') | Out-Null } catch { $isEmpty = $true }
+    if ($isEmpty) {
+        $gitattributes = Join-Path $repoDir '.gitattributes'
+        # No byte-order mark (Windows PowerShell's UTF8 adds one): git would
+        # read the first pattern as "﻿*" and never match it
+        [IO.File]::WriteAllText($gitattributes, "* text=auto`n", [Text.UTF8Encoding]::new($false))
+        Write-Host "Created .gitattributes in empty repo (line-ending normalisation)."
+    }
+
+    # ENSURE SYNC SUBDIR EXISTS IN REPO
+
+    if ($repoSubdir -ne '' -and -not (Test-Path $syncDir)) {
+        New-Item -ItemType Directory -Path $syncDir -Force | Out-Null
+        Write-Host "Created sync subdirectory: $repoSubdir"
+    }
+
+    # WRITE CONFIG
+    # No sync baseline yet: init clones but copies nothing into .claude, so the
+    # first pull or push starts from scratch.
+
+    $config = [PSCustomObject]@{
+        repoUrl        = $repoUrl
+        repoSubdir     = $repoSubdir
+        repoDir        = $repoDir
+        claudeDir      = $claudeDir
+        lastSyncCommit = $null
+        lastSyncTime   = $null
+        # Only paths matching an include (and no exclusion) are synced
+        includes       = @($script:DefaultIncludes)
+        exclusions     = @('*.log')
+    }
+    Save-SyncConfig $config
+
+    Write-Host ""
+    Write-Host "Init complete."
+    if ($isEmpty) {
+        Write-Host "The repo is empty, so the first sync is a push of this machine's files."
+    } else {
+        Write-Host "The repo has content: pull to start from it, or push to replace it with this machine's files."
+    }
+    Write-Host ""
+}
+
+# Fetch the remote repo and sync its contents into ~/.claude.
+# -Force re-copies all files even if the remote commit matches the last sync.
+function Invoke-SyncPull {
+    param([switch]$Force)
+
+    # LOAD CONFIG
+
+    $config = Load-SyncConfig
+    if ($null -eq $config) {
+        Write-Error "Not set up yet. Run claude-sync -Init first."
+        exit 1
+    }
+
+    $claudeDir  = $config.claudeDir
+    $repoDir    = $config.repoDir
+    $syncDir    = if ($config.repoSubdir) { Join-Path $repoDir $config.repoSubdir.Replace('/', '\') } else { $repoDir }
+    $filter     = Get-SyncFilter $config
+    $lastSync   = $config.lastSyncCommit
+
+    Assert-GitAvailable
+
+    # FETCH
+
+    Write-Host "Fetching from remote..."
+    Invoke-Git $repoDir @('fetch', 'origin')
+
+    # CHECK IF REMOTE HAS ANYTHING NEW
+
+    $remoteHead = $null
+    try {
+        $remoteHead = Get-RemoteHeadCommit $repoDir
+    } catch {
+        Write-Error "Could not determine remote HEAD. The repo may be empty or unreachable."
+        exit 1
+    }
+
+    if ($remoteHead -eq $lastSync -and -not $Force) {
+        Write-Host "Already up to date."
+        Sync-PluginsAfterPull $claudeDir $syncDir
+        exit 0
+    }
+
+    # Merged copies wait here until they are written to .claude; holds copies of
+    # synced files, so it is always removed
+    $mergeTmp = Join-Path ([IO.Path]::GetTempPath()) ("claude-sync-merge-" + [guid]::NewGuid().ToString('N'))
+    try {
+
+    # CONFLICT DETECTION
+
+    # .claude-relative path -> 'local', 'remote' or merged copy path
+    $resolutions = @{}
+
+    if ($null -ne $lastSync -and (Test-Path $claudeDir)) {
+        Write-Host "Checking for conflicts..."
+        $conflictInfo = Test-ConflictExists $claudeDir $repoDir $syncDir $lastSync $filter
+
+        if ($conflictInfo.HasConflict) {
+            $resolutions = Resolve-ConflictFiles @($conflictInfo.ConflictFiles) $claudeDir $repoDir $syncDir $lastSync $mergeTmp
+        }
+
+        # Files changed only locally (edited, added or deleted) are newer than the
+        # remote's copy, so pull leaves them for the next push
+        $prefix = Get-SubdirPrefix $repoDir $syncDir
+        foreach ($f in $conflictInfo.LocalChanged) {
+            if ($conflictInfo.ConflictFiles -notcontains $f) {
+                $resolutions[(ConvertTo-ClaudeRelPath $f $prefix)] = 'local'
+            }
+        }
+    }
+    $keep = @($resolutions.Keys | Where-Object { $resolutions[$_] -ne 'remote' })
+
+    # OVERWRITE PROTECTION (first sync or user hasn't been asked yet)
+
+    if (Test-Path $claudeDir) {
+        if ($null -eq $lastSync) {
+            # First sync: .claude exists but we have no baseline - be extra careful
+            Write-Host ""
+            Write-Host "WARNING: $claudeDir already exists and no previous sync baseline was found."
+            if (-not (Confirm-Prompt "Overwrite files in $claudeDir with repo contents?")) {
+                Write-Host "Aborted."
+                exit 0
+            }
+        }
+    } else {
+        New-Item -ItemType Directory -Path $claudeDir -Force | Out-Null
+    }
+
+    # MERGE REPO TO REMOTE HEAD
+
+    try {
+        Invoke-Git $repoDir @('merge', '--ff-only', 'FETCH_HEAD') | Out-Null
+    } catch {
+        # Fast-forward failed (diverged history) - reset hard; the repo is only a
+        # mirror, and kept or merged files are pushed from .claude afterwards
+        Write-Host "Fast-forward merge not possible; resetting to remote HEAD..."
+        Invoke-Git $repoDir @('reset', '--hard', 'FETCH_HEAD') | Out-Null
+    }
+
+    # COPY REPO -> .CLAUDE
+
+    $copied  = Copy-RepoToClaude       $syncDir $claudeDir $filter $keep
+    $deleted = Remove-StaleClaudeFiles $claudeDir $syncDir $filter $keep
+
+    # Files resolved as local stay untouched; merged ones get the merged copy
+    foreach ($rel in $keep) {
+        if ($resolutions[$rel] -eq 'local') { continue }
+        $dest = Join-Path $claudeDir ($rel.Replace('/', '\'))
+        New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+        Copy-Item -LiteralPath $resolutions[$rel] -Destination $dest -Force
+    }
+
+    Write-Host "Pulled   : $($copied.Count) file(s) to $claudeDir."
+    if ($deleted.Count -gt 0) {
+        Write-Host "Removed  : $($deleted.Count) stale file(s) from $claudeDir."
+    }
+    if ($keep.Count -gt 0) {
+        Write-Host "Kept     : $($keep.Count) local change(s), not on the remote yet. Run claude-sync -Push to upload them."
+    }
+
+    # UPDATE CONFIG
+
+    $config.lastSyncCommit = $remoteHead
+    $config.lastSyncTime   = (Get-Date -Format 'o')
+    Save-SyncConfig $config
+
+    } finally {
+        Remove-Item -LiteralPath $mergeTmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # PLUGINS
+
+    Sync-PluginsAfterPull $claudeDir $syncDir
+
+    Write-Host "Pull complete."
+}
+
+# Copy ~/.claude to the repo, commit, and push.
+# -Overwrite pushes without asking when the remote has new commits.
+function Invoke-SyncPush {
+    param([switch]$Overwrite)
+
+    # LOAD CONFIG
+
+    $config = Load-SyncConfig
+    if ($null -eq $config) {
+        Write-Error "Not set up yet. Run claude-sync -Init first."
+        exit 1
+    }
+
+    $claudeDir  = $config.claudeDir
+    $repoDir    = $config.repoDir
+    $syncDir    = if ($config.repoSubdir) { Join-Path $repoDir $config.repoSubdir.Replace('/', '\') } else { $repoDir }
+    $filter     = Get-SyncFilter $config
+    $lastSync   = $config.lastSyncCommit
+
+    Assert-GitAvailable
+
+    # CHECK .CLAUDE EXISTS
+
+    if (-not (Test-Path $claudeDir)) {
+        Write-Error ".claude directory not found at $claudeDir"
+        exit 1
+    }
+
+    # CHECK IF REMOTE IS AHEAD
+
+    Write-Host "Fetching remote status..."
+    # Offline: stop before committing, so no local-only commit is left behind
+    # that a later push would not send. Nothing has been changed at this point.
+    try {
+        Invoke-Git $repoDir @('fetch', 'origin') | Out-Null
+    } catch {
+        Write-Host "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
+        exit 1
+    }
+    # An empty remote has no head yet: that is the first push, not an error
+    $remoteHead = $null
+    try { $remoteHead = Get-RemoteHeadCommit $repoDir } catch { }
+
+    if ($null -ne $remoteHead -and $null -ne $lastSync -and $remoteHead -ne $lastSync) {
+        if (-not $Overwrite) {
+            Write-Host ""
+            Write-Host "Remote has new commits since your last sync."
+            Write-Host "  [1] Pull first, then push (default): conflicts are resolved file by file"
+            Write-Host "  [2] Push anyway: your files replace the remote's, including changes made on other machines"
+            Write-Host "  [3] Abort"
+            $choice = Read-Host "Choice [1]"
+            # No input left: abort, nothing changes
+            if ($null -eq $choice) { $choice = '3' }
+            switch ($choice.Trim()) {
+                { $_ -in '', '1' } {
+                    & "$PSScriptRoot\claude-sync.ps1" -Pull
+                    # Start over: the sync baseline now matches the remote
+                    & "$PSScriptRoot\claude-sync.ps1" -Push
+                    exit 0
+                }
+                '2' { }
+                default {
+                    Write-Host "Aborted."
+                    exit 0
+                }
+            }
+        }
+        # Build the commit on top of the remote tip so the push fast-forwards:
+        # local .claude wins for synced files and remote history is kept (no
+        # force push).
+        Invoke-Git $repoDir @('reset', '--hard', 'FETCH_HEAD') | Out-Null
+    }
+
+    # STAGE FILES
+
+    Write-Host "Copying $claudeDir to repo..."
+    $copied  = Copy-ClaudeToRepo     $claudeDir $syncDir $filter
+    $deleted = Remove-StaleRepoFiles $syncDir   $claudeDir $filter
+
+    if ($copied.Count -gt 0 -or $deleted.Count -gt 0) {
+        Write-Host "  Staged   : $($copied.Count) file(s)"
+        Write-Host "  Removed  : $($deleted.Count) stale file(s)"
+    }
+    Write-PluginList $claudeDir $syncDir $config
+
+    # CHECK FOR ACTUAL GIT CHANGES
+
+    $status = Invoke-Git $repoDir @('status', '--porcelain')
+    if ($status -eq '') {
+        Write-Host "Nothing to commit - local .claude already matches the repo."
+        Save-PluginBaseline $claudeDir $syncDir
+        exit 0
+    }
+
+    # COMMIT
+
+    Invoke-Git $repoDir @('add', '-A') | Out-Null
+    $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    Invoke-Git $repoDir @('commit', '-m', "sync: $timestamp from $env:COMPUTERNAME") | Out-Null
+    Write-Host "Committed."
+
+    # PUSH
+
+    Write-Host "Pushing to remote..."
+    $pushed = $false
+    try {
+        Invoke-Git $repoDir @('push', 'origin') | Out-Null
+        $pushed = $true
+    } catch {
+        # First push to empty repo needs --set-upstream
+        $branch = (Invoke-Git $repoDir @('branch', '--show-current')).Trim()
+        if ($branch -eq '') { $branch = 'main' }
+        try {
+            Invoke-Git $repoDir @('push', '--set-upstream', 'origin', $branch) | Out-Null
+            $pushed = $true
+        } catch {
+            Write-Error "Push failed: $_"
+            exit 1
+        }
+    }
+
+    # UPDATE CONFIG
+
+    $config.lastSyncCommit = Get-RepoCurrentCommit $repoDir
+    $config.lastSyncTime   = (Get-Date -Format 'o')
+    Save-SyncConfig $config
+    Save-PluginBaseline $claudeDir $syncDir
+
+    Write-Host "Push complete."
 }
