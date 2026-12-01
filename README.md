@@ -72,6 +72,7 @@ What next?
   [D] Diff the conflicting files (- remote, + local)
   [L] List the changed files
   [S] Skills: list them, delete when in sync
+  [P] Plugins: list them, uninstall, disable or enable when in sync
   [Q] Quit (default)
 ```
 
@@ -91,6 +92,19 @@ Delete which skill(s)? Number(s) like 2 or 1,3; Enter to quit:
 ```
 
 After you confirm, the folders are deleted here and a push sends the deletion. Other machines remove them on their next pull, and the repo history keeps a copy. A skill folder that is a link is removed as a link only. When not in sync, the list is shown without the delete option; run `claude-sync` to pull or push first.
+
+The plugins menu ([P], or `-Plugins` / `--plugins`) lists this machine's plugins with their state here and in the shared list:
+
+```
+Plugins on this machine:
+  [1] cloudflare@claude-plugins-official  (here: enabled, shared: enabled)
+  [2] feature-dev@claude-plugins-official  (here: disabled, shared: disabled)
+
+Which plugin(s)? Number(s) like 2 or 1,3; Enter to quit:
+[U]ninstall / [D]isable / [E]nable; Enter to quit:
+```
+
+After you confirm, the change is made here with the `claude plugin` CLI (uninstall keeps the plugin's data) and a push updates the shared list. Other machines are asked about it on their next pull, as with any plugin change (see [Plugins](#plugins)). This needs the same full sync as deleting skills, plus no plugin differences waiting, and `claude` on PATH.
 
 ### Download settings from GitHub
 

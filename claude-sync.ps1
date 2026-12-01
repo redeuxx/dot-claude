@@ -4,7 +4,7 @@
 # done now. Changes nothing until you pick an action.
 #
 # USAGE:
-#   .\claude-sync.ps1 [-Verbose] [-Skills]
+#   .\claude-sync.ps1 [-Verbose] [-Skills | -Plugins]
 #   .\claude-sync.ps1 -Pull [-Force]
 #   .\claude-sync.ps1 -Push [-Overwrite]
 #   .\claude-sync.ps1 -Init
@@ -13,6 +13,9 @@
 #   -Verbose    List each changed file instead of just the count.
 #   -Skills     List the synced skills and offer to delete some (from this
 #               machine and the repo); only when fully in sync with the remote.
+#   -Plugins    List this machine's plugins and offer to uninstall, disable or
+#               enable some, then push the shared list; only when fully in
+#               sync with the remote, plugins included.
 #   -Pull       Pull only, no menu (e.g. for a scheduled task).
 #   -Force      With -Pull: re-copy all files even if the remote matches the
 #               last sync.
@@ -28,6 +31,7 @@
 param(
     [switch]$Verbose,
     [switch]$Skills,
+    [switch]$Plugins,
     [switch]$Pull,
     [switch]$Force,
     [switch]$Push,
@@ -171,6 +175,7 @@ if ($null -eq $lastSync -or $lastSync -eq '') {
 
 $pluginAsk  = @()
 $pluginPush = @()
+$pluginKnown = $false
 $pluginRef = if ($fetchOk) { 'FETCH_HEAD' } else { 'HEAD' }
 $remotePluginsText = $null
 try {
@@ -181,9 +186,11 @@ if ($null -ne $remotePluginsText) {
         # Anything but a JSON object reads as an empty list, as in Read-JsonFile
         $parsed = if ($remotePluginsText.Trim().StartsWith('{')) { $remotePluginsText | ConvertFrom-Json } else { $null }
         $remotePlugins = ConvertTo-PluginList $parsed
-        $pluginDiffs = Get-PluginDifferences $remotePlugins (Get-LocalPlugins $claudeDir) $config
+        $localPlugins = Get-LocalPlugins $claudeDir
+        $pluginDiffs = Get-PluginDifferences $remotePlugins $localPlugins $config
         $pluginAsk  = @($pluginDiffs | Where-Object { $_.Kind -eq 'ask' })
         $pluginPush = @($pluginDiffs | Where-Object { $_.Kind -eq 'push' })
+        $pluginKnown = $true
         if ($pluginDiffs.Count -eq 0) {
             Write-Host "Plugins: match the shared list"
         } else {
@@ -216,7 +223,40 @@ if ($localChanged.Count -gt 0 -and $remoteChanged.Count -gt 0) {
 
 Write-Host ""
 
-# SKILLS
+# SKILLS AND PLUGINS MENUS
+
+# True when this machine, the repo and the remote all match the last sync, so
+# a push after a change carries that change and nothing else. The remote check
+# compares heads directly, since a failed diff reads as "no changes".
+function Test-FullySynced {
+    $remoteHead = $null
+    if ($fetchOk) { try { $remoteHead = Get-RemoteHeadCommit $repoDir } catch { } }
+    return ($fetchOk -and $localKnown -and $null -ne $remoteHead -and $remoteHead -eq $lastSync -and
+            $localChanged.Count -eq 0 -and $remoteChanged.Count -eq 0)
+}
+
+# Asks for list numbers like "2" or "1,3" (1..$Max). Returns them sorted and
+# unique, or nothing when the answer is empty (quit).
+function Read-NumberList {
+    param([Parameter(Mandatory)][string]$Prompt, [Parameter(Mandatory)][int]$Max)
+    while ($true) {
+        $answer = "$(Read-Host "$Prompt Number(s) like 2 or 1,3; Enter to quit")".Trim()
+        if ($answer -eq '') { return }
+        $picks = @($answer -split '[,\s]+' | Where-Object { $_ -ne '' })
+        $bad = @($picks | Where-Object { $_ -notmatch '^\d{1,4}$' -or [int]$_ -lt 1 -or [int]$_ -gt $Max })
+        if ($bad.Count -eq 0) { return @($picks | ForEach-Object { [int]$_ } | Sort-Object -Unique) }
+        Write-Host "Please enter numbers from 1 to $Max."
+    }
+}
+
+# Pushes a change just made here; says so when the push did not complete.
+function Invoke-PushAfterChange {
+    param([Parameter(Mandatory)][string]$What)
+    try { & "$PSScriptRoot\claude-sync.ps1" -Push } catch { Write-Host "Push failed: $_" }
+    if ((Load-SyncConfig).lastSyncCommit -eq $lastSync) {
+        Write-Host "The push did not complete; the $What stays here and goes up with your next push."
+    }
+}
 
 # Lists the synced skills and, when fully in sync, offers to delete some and
 # push. Ends the script.
@@ -234,30 +274,16 @@ function Invoke-SkillsMenu {
     }
     Write-Host ""
 
-    # Deleting is offered only when this machine, the repo and the remote all
-    # match the last sync, so the push carries the deletion and nothing else.
-    # The remote check compares heads directly, since a failed diff reads as
-    # "no changes"
-    $remoteHead = $null
-    if ($fetchOk) { try { $remoteHead = Get-RemoteHeadCommit $repoDir } catch { } }
-    $inSync = $fetchOk -and $localKnown -and $null -ne $remoteHead -and $remoteHead -eq $lastSync -and
-              $localChanged.Count -eq 0 -and $remoteChanged.Count -eq 0
-    if (-not $inSync) {
+    if (-not (Test-FullySynced)) {
         Write-Host "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
         Write-Host "Run .\claude-sync.ps1 to pull or push first, then try again."
         exit 0
     }
     if ($synced.Count -eq 0) { exit 0 }
 
-    while ($true) {
-        $answer = "$(Read-Host "Delete which skill(s)? Number(s) like 2 or 1,3; Enter to quit")".Trim()
-        if ($answer -eq '') { Write-Host "No action taken."; exit 0 }
-        $picks = @($answer -split '[,\s]+' | Where-Object { $_ -ne '' })
-        $bad = @($picks | Where-Object { $_ -notmatch '^\d{1,4}$' -or [int]$_ -lt 1 -or [int]$_ -gt $synced.Count })
-        if ($bad.Count -eq 0) { break }
-        Write-Host "Please enter numbers from 1 to $($synced.Count)."
-    }
-    $chosen = @($picks | ForEach-Object { [int]$_ } | Sort-Object -Unique | ForEach-Object { $synced[$_ - 1] })
+    $picks = @(Read-NumberList "Delete which skill(s)?" $synced.Count)
+    if ($picks.Count -eq 0) { Write-Host "No action taken."; exit 0 }
+    $chosen = @($picks | ForEach-Object { $synced[$_ - 1] })
     Write-Host ""
     Write-Host "This deletes from this machine and the repo:"
     foreach ($d in $chosen) { Write-Host "  $($d.Name)" }
@@ -273,14 +299,86 @@ function Invoke-SkillsMenu {
         }
         Write-Host "Deleted  : $($d.Name)"
     }
-    try { & "$PSScriptRoot\claude-sync.ps1" -Push } catch { Write-Host "Push failed: $_" }
-    if ((Load-SyncConfig).lastSyncCommit -eq $lastSync) {
-        Write-Host "The push did not complete; the deletion stays here and goes up with your next push."
+    Invoke-PushAfterChange 'deletion'
+    exit 0
+}
+
+# Lists this machine's plugins and, when fully in sync with no plugin
+# differences, offers to uninstall, disable or enable some and push the shared
+# list. Other machines are asked about the change on their next pull. Ends the
+# script.
+function Invoke-PluginsMenu {
+    if (-not $pluginKnown) {
+        Write-Host "Plugins: the shared plugin list is missing or could not be read; push once to create it."
+        exit 0
     }
+    # Assign first: Get-SortedIds returns its list wrapped, and @(...) around
+    # the call would keep the wrapper as one element holding every id.
+    # Only well-formed ids: they are passed to the claude CLI
+    $allIds = Get-SortedIds @(, $localPlugins)
+    $ids = @($allIds | Where-Object { $_ -cmatch $script:PluginIdRe })
+    Write-Host "Plugins on this machine:"
+    if ($ids.Count -eq 0) { Write-Host "  (none)" }
+    for ($i = 0; $i -lt $ids.Count; $i++) {
+        $id = $ids[$i]
+        Write-Host ("  [{0}] {1}  (here: {2}, shared: {3})" -f ($i + 1), $id,
+            (Get-PluginStateLabel $localPlugins[$id]), (Get-PluginStateLabel $remotePlugins.Plugins[$id]))
+    }
+    Write-Host ""
+
+    if (-not (Test-FullySynced) -or $pluginAsk.Count -gt 0 -or $pluginPush.Count -gt 0) {
+        Write-Host "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
+        Write-Host "Run .\claude-sync.ps1 to pull or push first, then try again."
+        exit 0
+    }
+    if (-not (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Host "The claude CLI is not on PATH, so plugins cannot be changed from here."
+        exit 0
+    }
+    if ($ids.Count -eq 0) { exit 0 }
+
+    $picks = @(Read-NumberList "Which plugin(s)?" $ids.Count)
+    if ($picks.Count -eq 0) { Write-Host "No action taken."; exit 0 }
+    $chosen = @($picks | ForEach-Object { $ids[$_ - 1] })
+    while ($true) {
+        $action = "$(Read-Host "[U]ninstall / [D]isable / [E]nable; Enter to quit")".Trim().ToUpperInvariant()
+        if ($action -eq '') { Write-Host "No action taken."; exit 0 }
+        if ($action -in 'U', 'D', 'E') { break }
+        Write-Host "Please enter U, D or E."
+    }
+    $verb = @{ U = 'Uninstall'; D = 'Disable'; E = 'Enable' }[$action]
+    # Already in the chosen state: nothing to do for those
+    $todo = @($chosen | Where-Object {
+        -not (($action -eq 'D' -and $localPlugins[$_] -eq $false) -or ($action -eq 'E' -and $localPlugins[$_] -eq $true))
+    })
+    foreach ($id in @($chosen | Where-Object { $todo -cnotcontains $_ })) { Write-Host "Already $($verb.ToLowerInvariant())d: $id" }
+    if ($todo.Count -eq 0) { Write-Host "No action taken."; exit 0 }
+    Write-Host ""
+    Write-Host "$verb on this machine and in the shared plugin list:"
+    foreach ($id in $todo) { Write-Host "  $id" }
+    Write-Host "Other machines are asked about it on their next pull."
+    if ($action -eq 'U') { Write-Host "Uninstall keeps the plugin's data directory." }
+    if (-not (Confirm-Prompt "$verb and push?")) { Write-Host "No action taken."; exit 0 }
+
+    # Record the agreed state first, so the push sends exactly this change
+    Save-PluginBaseline $claudeDir $syncDir
+    $changed = 0
+    foreach ($id in $todo) {
+        $cliArgs = switch ($action) {
+            'U' { @('uninstall', '--scope', 'user', '--keep-data', $id) }
+            'D' { @('disable', '--scope', 'user', $id) }
+            'E' { @('enable', '--scope', 'user', $id) }
+        }
+        if (Invoke-ClaudePlugin $cliArgs) { $changed++ } else { Write-Host "  $verb of $id failed." }
+    }
+    if ($changed -eq 0) { Write-Host "Nothing changed, so nothing to push."; exit 0 }
+    Invoke-PushAfterChange 'plugin change'
+    Write-Host "Plugin changes take effect in new Claude Code sessions."
     exit 0
 }
 
 if ($Skills) { Invoke-SkillsMenu }
+if ($Plugins) { Invoke-PluginsMenu }
 
 # MENU
 
@@ -328,6 +426,7 @@ while ($true) {
     if ($hasConflicts) { Write-Host "  [D] Diff the conflicting files (- remote, + local)" }
     if ($anyChange) { Write-Host "  [L] List the changed files" }
     Write-Host "  [S] Skills: list them, delete when in sync"
+    Write-Host "  [P] Plugins: list them, uninstall, disable or enable when in sync"
     Write-Host "  [Q] Quit (default)"
     # "$()" turns $null (no input left) into '', which means quit
     $choice = "$(Read-Host "Choice [Q]")".Trim().ToUpperInvariant()
@@ -361,6 +460,7 @@ while ($true) {
         continue
     }
     if ($choice -eq 'S') { Invoke-SkillsMenu }
+    if ($choice -eq 'P') { Invoke-PluginsMenu }
     Write-Host "Please choose one of the listed options."
     Write-Host ""
 }

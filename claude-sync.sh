@@ -4,7 +4,7 @@
 # done now. Changes nothing until you pick an action.
 #
 # USAGE:
-#   bash claude-sync.sh [--verbose|-v] [--skills]
+#   bash claude-sync.sh [--verbose|-v] [--skills | --plugins]
 #   bash claude-sync.sh --pull [--force]
 #   bash claude-sync.sh --push [--overwrite]
 #   bash claude-sync.sh --init
@@ -13,7 +13,10 @@
 #   --verbose, -v  List each changed file instead of just the count.
 #   --skills       List the synced skills and offer to delete some (from this
 #                  machine and the repo); only when fully in sync with the remote.
-#   --pull         Pull only, no menu (e.g. for a scheduled job).
+#   --plugins      List this machine's plugins and offer to uninstall, disable
+#                  or enable some, then push the shared list; only when fully
+#                  in sync with the remote, plugins included.
+#   --pull        Pull only, no menu (e.g. for a scheduled job).
 #   --force, -f    With --pull: re-copy all files even if the remote matches
 #                  the last sync.
 #   --push         Push only, no menu.
@@ -32,11 +35,12 @@ fi
 
 # PARSE ARGS
 
-verbose=false skills=false do_pull=false force=false do_push=false overwrite=false do_init=false
+verbose=false skills=false plugins=false do_pull=false force=false do_push=false overwrite=false do_init=false
 for arg in "$@"; do
     case "$arg" in
         --verbose|-v) verbose=true ;;
         --skills)     skills=true ;;
+        --plugins)    plugins=true ;;
         --pull)       do_pull=true ;;
         --force|-f)   force=true ;;
         --push)       do_push=true ;;
@@ -167,7 +171,7 @@ fi
 
 # PLUGIN STATUS
 
-plugin_ask=() plugin_push=()
+plugin_ask=() plugin_push=() plugin_known=false
 plugin_ref=HEAD
 [[ "$fetch_ok" == true ]] && plugin_ref=FETCH_HEAD
 if ! remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "$repo_dir" "$sync_dir")$PLUGINS_FILE" 2>/dev/null); then
@@ -177,7 +181,7 @@ elif ! plugin_remote=$( (grep -q '[^[:space:]]' <<< "$remote_plugins" && printf 
     ! plugin_diffs=$(get_plugin_differences "$plugin_remote" "$plugin_local" "$config" 2>/dev/null); then
     echo "Plugins: could not compare, the shared plugin list or local plugin files are not valid JSON"
 else
-    plugin_ask=() plugin_push=()
+    plugin_ask=() plugin_push=() plugin_known=true
     while IFS= read -r line; do
         [[ "$line" == ask$'\t'* ]] && plugin_ask+=("${line#*$'\t'}")
         [[ "$line" == push$'\t'* ]] && plugin_push+=("${line#*$'\t'}")
@@ -215,13 +219,64 @@ fi
 
 echo ""
 
-# SKILLS
+# SKILLS AND PLUGINS MENUS
+
+# Returns 0 when this machine, the repo and the remote all match the last
+# sync, so a push after a change carries that change and nothing else. The
+# remote check compares heads directly, since a failed diff reads as "no changes".
+fully_synced() {
+    local remote_head=""
+    [[ "$fetch_ok" == true ]] && remote_head=$(git -C "$repo_dir" rev-parse FETCH_HEAD 2>/dev/null || true)
+    [[ "$fetch_ok" == true && "$local_known" == true && -n "$remote_head" && "$remote_head" == "$last_sync" &&
+       ${#local_changed[@]} -eq 0 && ${#remote_changed[@]} -eq 0 ]]
+}
+
+# Asks for list numbers like "2" or "1,3" (1..max). Sets _CS_PICKS to them,
+# sorted and unique; empty when the answer is empty (quit).
+# Args: prompt max
+read_number_list() {
+    local prompt="$1" max="$2" answer p ok
+    local -a picks sorted
+    while true; do
+        _CS_PICKS=()
+        read -r -p "$prompt Number(s) like 2 or 1,3; Enter to quit: " answer || answer=""
+        [[ -z "${answer// /}" ]] && return 0
+        IFS=', ' read -r -a picks <<< "$answer"
+        ok=true
+        for p in "${picks[@]}"; do
+            [[ -z "$p" ]] && continue
+            # No leading zero (bash would read it as octal), at most 4 digits
+            if [[ "$p" =~ ^[1-9][0-9]{0,3}$ ]] && (( p <= max )); then
+                _in_list "$p" "${_CS_PICKS[@]+"${_CS_PICKS[@]}"}" || _CS_PICKS+=("$p")
+            else
+                ok=false
+            fi
+        done
+        if [[ "$ok" == true && ${#_CS_PICKS[@]} -gt 0 ]]; then
+            # No mapfile: macOS ships bash 3.2
+            sorted=()
+            while IFS= read -r p; do sorted+=("$p"); done < <(printf '%s\n' "${_CS_PICKS[@]}" | sort -n)
+            _CS_PICKS=("${sorted[@]}")
+            return 0
+        fi
+        echo "Please enter numbers from 1 to $max."
+    done
+}
+
+# Pushes a change just made here; says so when the push did not complete.
+# Arg: what (e.g. "deletion")
+push_after_change() {
+    bash "$0" --push || true
+    if [[ "$(load_sync_config | jq -r '.lastSyncCommit // ""')" == "$last_sync" ]]; then
+        echo "The push did not complete; the $1 stays here and goes up with your next push."
+    fi
+}
 
 # Lists the synced skills and, when fully in sync, offers to delete some and
 # push. Ends the script.
 skills_menu() {
-    local synced=() not_synced=() path name list i remote_head answer p ok confirm target
-    local -a picks chosen
+    local synced=() not_synced=() path name list i p confirm target
+    local -a chosen
     while IFS= read -r -d '' path; do
         [[ -d "$path" ]] || continue
         name="${path##*/}"
@@ -238,37 +293,17 @@ skills_menu() {
     fi
     echo ""
 
-    # Deleting is offered only when this machine, the repo and the remote all
-    # match the last sync, so the push carries the deletion and nothing else.
-    # The remote check compares heads directly, since a failed diff reads as
-    # "no changes"
-    remote_head=""
-    [[ "$fetch_ok" == true ]] && remote_head=$(git -C "$repo_dir" rev-parse FETCH_HEAD 2>/dev/null || true)
-    if [[ "$fetch_ok" != true || "$local_known" != true || -z "$remote_head" || "$remote_head" != "$last_sync" ||
-          ${#local_changed[@]} -gt 0 || ${#remote_changed[@]} -gt 0 ]]; then
+    if ! fully_synced; then
         echo "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
         echo "Run ./claude-sync.sh to pull or push first, then try again."
         exit 0
     fi
     [[ ${#synced[@]} -eq 0 ]] && exit 0
 
-    while true; do
-        read -r -p "Delete which skill(s)? Number(s) like 2 or 1,3; Enter to quit: " answer || answer=""
-        [[ -z "${answer// /}" ]] && { echo "No action taken."; exit 0; }
-        IFS=', ' read -r -a picks <<< "$answer"
-        ok=true chosen=()
-        for p in "${picks[@]}"; do
-            [[ -z "$p" ]] && continue
-            # No leading zero (bash would read it as octal), at most 4 digits
-            if [[ "$p" =~ ^[1-9][0-9]{0,3}$ ]] && (( p <= ${#synced[@]} )); then
-                _in_list "${synced[$((p - 1))]}" "${chosen[@]+"${chosen[@]}"}" || chosen+=("${synced[$((p - 1))]}")
-            else
-                ok=false
-            fi
-        done
-        [[ "$ok" == true && ${#chosen[@]} -gt 0 ]] && break
-        echo "Please enter numbers from 1 to ${#synced[@]}."
-    done
+    read_number_list "Delete which skill(s)?" "${#synced[@]}"
+    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "No action taken."; exit 0; }
+    chosen=()
+    for p in "${_CS_PICKS[@]}"; do chosen+=("${synced[$((p - 1))]}"); done
     echo ""
     echo "This deletes from this machine and the repo:"
     for name in "${chosen[@]}"; do echo "  $name"; done
@@ -286,16 +321,90 @@ skills_menu() {
         fi
         echo "Deleted  : $name"
     done
-    bash "$0" --push || true
-    if [[ "$(load_sync_config | jq -r '.lastSyncCommit // ""')" == "$last_sync" ]]; then
-        echo "The push did not complete; the deletion stays here and goes up with your next push."
+    push_after_change deletion
+    exit 0
+}
+
+# Lists this machine's plugins and, when fully in sync with no plugin
+# differences, offers to uninstall, disable or enable some and push the shared
+# list. Other machines are asked about the change on their next pull. Ends the
+# script.
+plugins_menu() {
+    local ids=() todo=() id i p action verb done_word here confirm changed=0
+    if [[ "$plugin_known" != true ]]; then
+        echo "Plugins: the shared plugin list is missing or could not be read; push once to create it."
+        exit 0
     fi
+    # Only well-formed ids: they are passed to the claude CLI
+    while IFS= read -r id; do [[ -n "$id" ]] && ids+=("$id"); done \
+        < <(jq -r --arg re "$PLUGIN_ID_RE" 'keys[] | select(test($re))' <<< "$plugin_local")
+    echo "Plugins on this machine:"
+    [[ ${#ids[@]} -eq 0 ]] && echo "  (none)"
+    for ((i = 0; i < ${#ids[@]}; i++)); do
+        id="${ids[$i]}"
+        echo "  [$((i + 1))] $id  (here: $(_plugin_state_label "$(jq -r --arg id "$id" '.[$id]' <<< "$plugin_local")"), shared: $(_plugin_state_label "$(jq -r --arg id "$id" '.plugins[$id]' <<< "$plugin_remote")"))"
+    done
+    echo ""
+
+    if ! fully_synced || [[ ${#plugin_ask[@]} -gt 0 || ${#plugin_push[@]} -gt 0 ]]; then
+        echo "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
+        echo "Run ./claude-sync.sh to pull or push first, then try again."
+        exit 0
+    fi
+    if ! command -v claude &>/dev/null; then
+        echo "The claude CLI is not on PATH, so plugins cannot be changed from here."
+        exit 0
+    fi
+    [[ ${#ids[@]} -eq 0 ]] && exit 0
+
+    read_number_list "Which plugin(s)?" "${#ids[@]}"
+    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "No action taken."; exit 0; }
+    while true; do
+        read -r -p "[U]ninstall / [D]isable / [E]nable; Enter to quit: " action || action=""
+        action=$(printf '%s' "$action" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+        [[ -z "$action" ]] && { echo "No action taken."; exit 0; }
+        [[ "$action" == U || "$action" == D || "$action" == E ]] && break
+        echo "Please enter U, D or E."
+    done
+    case "$action" in U) verb=Uninstall done_word=uninstalled ;; D) verb=Disable done_word=disabled ;; E) verb=Enable done_word=enabled ;; esac
+    for p in "${_CS_PICKS[@]}"; do
+        id="${ids[$((p - 1))]}"
+        here=$(jq -r --arg id "$id" '.[$id]' <<< "$plugin_local")
+        # Already in the chosen state: nothing to do for those
+        if [[ ("$action" == D && "$here" == false) || ("$action" == E && "$here" == true) ]]; then
+            echo "Already $done_word: $id"
+        else
+            todo+=("$id")
+        fi
+    done
+    [[ ${#todo[@]} -eq 0 ]] && { echo "No action taken."; exit 0; }
+    echo ""
+    echo "$verb on this machine and in the shared plugin list:"
+    for id in "${todo[@]}"; do echo "  $id"; done
+    echo "Other machines are asked about it on their next pull."
+    [[ "$action" == U ]] && echo "Uninstall keeps the plugin's data directory."
+    read -r -p "$verb and push? [y/N] " confirm || confirm=N
+    [[ "$confirm" =~ ^[Yy] ]] || { echo "No action taken."; exit 0; }
+
+    # Record the agreed state first, so the push sends exactly this change
+    save_plugin_baseline "$claude_dir" "$sync_dir"
+    for id in "${todo[@]}"; do
+        case "$action" in
+            U) _claude_plugin uninstall --scope user --keep-data "$id" && changed=$((changed + 1)) || echo "  $verb of $id failed." ;;
+            D) _claude_plugin disable --scope user "$id" && changed=$((changed + 1)) || echo "  $verb of $id failed." ;;
+            E) _claude_plugin enable --scope user "$id" && changed=$((changed + 1)) || echo "  $verb of $id failed." ;;
+        esac
+    done
+    [[ $changed -eq 0 ]] && { echo "Nothing changed, so nothing to push."; exit 0; }
+    push_after_change "plugin change"
+    echo "Plugin changes take effect in new Claude Code sessions."
     exit 0
 }
 
 script_dir="$(dirname "$0")"
 
 [[ "$skills" == true ]] && skills_menu
+[[ "$plugins" == true ]] && plugins_menu
 
 # MENU
 
@@ -358,6 +467,7 @@ while true; do
     [[ "$has_conflicts" == true ]] && echo "  [D] Diff the conflicting files (- remote, + local)"
     [[ "$any_change" == true ]] && echo "  [L] List the changed files"
     echo "  [S] Skills: list them, delete when in sync"
+    echo "  [P] Plugins: list them, uninstall, disable or enable when in sync"
     echo "  [Q] Quit (default)"
     # No input left (EOF) means quit
     read -r -p "Choice [Q]: " choice || choice=Q
@@ -396,6 +506,7 @@ while true; do
                continue
            fi ;;
         S) skills_menu ;;
+        P) plugins_menu ;;
     esac
     echo "Please choose one of the listed options."
     echo ""
