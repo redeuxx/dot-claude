@@ -88,15 +88,26 @@ Use `-Force` / `--force` to re-copy all files even when the remote commit matche
 
 ```powershell
 # Windows
-.\claude-sync-push.ps1
+.\claude-sync-push.ps1 [-Overwrite]
 ```
 
 ```bash
 # Linux / macOS
-bash claude-sync-push.sh
+bash claude-sync-push.sh [--overwrite]
 ```
 
-Copies the synced files from `~/.claude` into the local repo clone, removes any repo files that no longer exist locally, commits with a timestamp and machine name, and pushes to GitHub. If the remote is ahead of your last sync, you will be warned before proceeding.
+Copies the synced files from `~/.claude` into the local repo clone, removes any repo files that no longer exist locally, commits with a timestamp and machine name, and pushes to GitHub.
+
+If the remote has new commits since your last sync, push asks first:
+
+```
+Remote has new commits since your last sync.
+  [1] Pull first, then push (default): conflicts are resolved file by file
+  [2] Push anyway: your files replace the remote's, including changes made on other machines
+  [3] Abort
+```
+
+Pull first is the safe choice: it brings in the other machines' changes, asks about each conflicting file (see [Conflict Resolution](#conflict-resolution)), and then the push continues. `-Overwrite` / `--overwrite` skips the question and pushes anyway. Without a terminal, push aborts here and changes nothing. If the remote cannot be reached, push stops before committing anything; run it again when online.
 
 
 ## File Layout

@@ -203,7 +203,7 @@ if [[ "$has_conflicts" == true ]]; then
                 continue ;;
             1) bash "$script_dir/claude-sync-pull.sh" && bash "$script_dir/claude-sync-push.sh" ;;
             2) bash "$script_dir/claude-sync-pull.sh" ;;
-            3) bash "$script_dir/claude-sync-push.sh" ;;
+            3) bash "$script_dir/claude-sync-push.sh" --overwrite ;;
             *) echo "No action taken." ;;
         esac
         break
@@ -212,13 +212,13 @@ elif [[ ${#remote_changed[@]} -gt 0 && ${#local_changed[@]} -gt 0 ]]; then
     echo "Remote and local both have changes (no file conflicts)."
     echo "  [1] Pull from remote first, then push local changes"
     echo "  [2] Pull only (your local changes are kept for a later push)"
-    echo "  [3] Push only"
+    echo "  [3] Push only (overwrites the remote's changes made on other machines)"
     echo "  [4] Do nothing (default)"
     read -r -p "Choice [4]: " choice || choice=4
     case "${choice:-4}" in
         1) bash "$script_dir/claude-sync-pull.sh" && bash "$script_dir/claude-sync-push.sh" ;;
         2) bash "$script_dir/claude-sync-pull.sh" ;;
-        3) bash "$script_dir/claude-sync-push.sh" ;;
+        3) bash "$script_dir/claude-sync-push.sh" --overwrite ;;
         *) echo "No action taken." ;;
     esac
 elif [[ ${#remote_changed[@]} -gt 0 ]]; then

@@ -2,11 +2,22 @@
 # claude-sync-push.sh - Copy local ~/.claude to repo, commit, and push to GitHub.
 #
 # USAGE:
-#   bash claude-sync-push.sh
+#   bash claude-sync-push.sh [--overwrite]
+#
+# OPTIONS:
+#   --overwrite  When the remote has new commits, push without asking: your
+#                files replace the remote's, including other machines' changes.
 
 set -euo pipefail
 source "$(dirname "$0")/_common.sh"
 show_script_update_notice "$(dirname "$0")"
+
+# PARSE ARGS
+
+overwrite=false
+for arg in "$@"; do
+    [[ "$arg" == --overwrite ]] && overwrite=true
+done
 
 # LOAD CONFIG
 
@@ -42,27 +53,45 @@ fi
 
 echo "Fetching remote status..."
 remote_head=""
-if invoke_git "$repo_dir" fetch origin > /dev/null 2>&1; then
-    if remote_head=$(get_remote_head_commit "$repo_dir" 2>/dev/null); then
-        remote_head="${remote_head// /}"
-        if [[ -n "$last_sync" && "$remote_head" != "$last_sync" ]]; then
-            echo ""
-            echo "WARNING: Remote has new commits since your last sync."
-            echo "Run claude-sync-pull.sh first to avoid overwriting remote changes."
-            echo ""
-            if ! confirm_prompt "Push anyway? (your local files replace the remote versions)"; then
+# Offline: stop before committing, so no local-only commit is left behind
+# that a later push would not send. Nothing has been changed at this point.
+if ! invoke_git "$repo_dir" fetch origin > /dev/null 2>&1; then
+    echo "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
+    exit 1
+fi
+# An empty remote has no head yet: that is the first push, not an error
+if remote_head=$(get_remote_head_commit "$repo_dir" 2>/dev/null); then
+    remote_head="${remote_head// /}"
+else
+    remote_head=""
+fi
+
+if [[ -n "$remote_head" && -n "$last_sync" && "$remote_head" != "$last_sync" ]]; then
+    if [[ "$overwrite" == false ]]; then
+        echo ""
+        echo "Remote has new commits since your last sync."
+        echo "  [1] Pull first, then push (default): conflicts are resolved file by file"
+        echo "  [2] Push anyway: your files replace the remote's, including changes made on other machines"
+        echo "  [3] Abort"
+        # No terminal or no input left: abort, nothing changes
+        read -r -p "Choice [1]: " choice </dev/tty || choice=3
+        case "${choice:-1}" in
+            1)
+                bash "$(dirname "$0")/claude-sync-pull.sh" || exit 1
+                # Start over: the sync baseline now matches the remote
+                exec bash "$0"
+                ;;
+            2) ;;
+            *)
                 echo "Aborted."
                 exit 0
-            fi
-            # Build the commit on top of the remote tip so the push fast-forwards:
-            # local .claude wins for synced files and remote history is kept (no
-            # force push). The repo is only a mirror of .claude, so nothing is lost.
-            invoke_git "$repo_dir" reset --hard FETCH_HEAD > /dev/null
-        fi
+                ;;
+        esac
     fi
-else
-    echo "Could not reach remote. Proceeding with local commit only (no push)."
-    remote_head=""
+    # Build the commit on top of the remote tip so the push fast-forwards:
+    # local .claude wins for synced files and remote history is kept (no
+    # force push).
+    invoke_git "$repo_dir" reset --hard FETCH_HEAD > /dev/null
 fi
 
 # STAGE FILES

@@ -2,10 +2,18 @@
 # claude-sync-push.ps1 - Copy local ~/.claude to repo, commit, and push to GitHub.
 #
 # USAGE:
-#   .\claude-sync-push.ps1
+#   .\claude-sync-push.ps1 [-Overwrite]
+#
+# OPTIONS:
+#   -Overwrite  When the remote has new commits, push without asking: your
+#               files replace the remote's, including other machines' changes.
 #
 # NOTE: You may need to allow script execution first:
 #   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+
+param(
+    [switch]$Overwrite
+)
 
 $ErrorActionPreference = 'Stop'
 # Written for PowerShell's default rules (a missing config property reads as
@@ -41,27 +49,46 @@ if (-not (Test-Path $claudeDir)) {
 # CHECK IF REMOTE IS AHEAD
 
 Write-Host "Fetching remote status..."
+# Offline: stop before committing, so no local-only commit is left behind
+# that a later push would not send. Nothing has been changed at this point.
 try {
     Invoke-Git $repoDir @('fetch', 'origin') | Out-Null
-    $remoteHead = Get-RemoteHeadCommit $repoDir
-
-    if ($null -ne $lastSync -and $remoteHead -ne $lastSync) {
-        Write-Host ""
-        Write-Host "WARNING: Remote has new commits since your last sync."
-        Write-Host "Run claude-sync-pull.ps1 first to avoid overwriting remote changes."
-        Write-Host ""
-        if (-not (Confirm-Prompt "Push anyway? (your local files replace the remote versions)")) {
-            Write-Host "Aborted."
-            exit 0
-        }
-        # Build the commit on top of the remote tip so the push fast-forwards:
-        # local .claude wins for synced files and remote history is kept (no
-        # force push). The repo is only a mirror of .claude, so nothing is lost.
-        Invoke-Git $repoDir @('reset', '--hard', 'FETCH_HEAD') | Out-Null
-    }
 } catch {
-    Write-Host "Could not reach remote. Proceeding with local commit only (no push)."
-    $remoteHead = $null
+    Write-Host "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
+    exit 1
+}
+# An empty remote has no head yet: that is the first push, not an error
+$remoteHead = $null
+try { $remoteHead = Get-RemoteHeadCommit $repoDir } catch { }
+
+if ($null -ne $remoteHead -and $null -ne $lastSync -and $remoteHead -ne $lastSync) {
+    if (-not $Overwrite) {
+        Write-Host ""
+        Write-Host "Remote has new commits since your last sync."
+        Write-Host "  [1] Pull first, then push (default): conflicts are resolved file by file"
+        Write-Host "  [2] Push anyway: your files replace the remote's, including changes made on other machines"
+        Write-Host "  [3] Abort"
+        $choice = Read-Host "Choice [1]"
+        # No input left: abort, nothing changes
+        if ($null -eq $choice) { $choice = '3' }
+        switch ($choice.Trim()) {
+            { $_ -in '', '1' } {
+                & "$PSScriptRoot\claude-sync-pull.ps1"
+                # Start over: the sync baseline now matches the remote
+                & $PSCommandPath
+                exit 0
+            }
+            '2' { }
+            default {
+                Write-Host "Aborted."
+                exit 0
+            }
+        }
+    }
+    # Build the commit on top of the remote tip so the push fast-forwards:
+    # local .claude wins for synced files and remote history is kept (no
+    # force push).
+    Invoke-Git $repoDir @('reset', '--hard', 'FETCH_HEAD') | Out-Null
 }
 
 # STAGE FILES

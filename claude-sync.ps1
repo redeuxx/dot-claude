@@ -208,7 +208,7 @@ if ($hasConflicts) {
                 & "$PSScriptRoot\claude-sync-push.ps1"
             }
             '2' { & "$PSScriptRoot\claude-sync-pull.ps1" }
-            '3' { & "$PSScriptRoot\claude-sync-push.ps1" }
+            '3' { & "$PSScriptRoot\claude-sync-push.ps1" -Overwrite }
             default { Write-Host "No action taken." }
         }
         break
@@ -218,7 +218,7 @@ if ($hasConflicts) {
     Write-Host "Remote and local both have changes (no file conflicts)."
     Write-Host "  [1] Pull from remote first, then push local changes"
     Write-Host "  [2] Pull only (your local changes are kept for a later push)"
-    Write-Host "  [3] Push only"
+    Write-Host "  [3] Push only (overwrites the remote's changes made on other machines)"
     Write-Host "  [4] Do nothing (default)"
     $choice = "$(Read-Host "Choice [4]")"
     switch ($choice.Trim()) {
@@ -227,7 +227,7 @@ if ($hasConflicts) {
             & "$PSScriptRoot\claude-sync-push.ps1"
         }
         '2' { & "$PSScriptRoot\claude-sync-pull.ps1" }
-        '3' { & "$PSScriptRoot\claude-sync-push.ps1" }
+        '3' { & "$PSScriptRoot\claude-sync-push.ps1" -Overwrite }
         default { Write-Host "No action taken." }
     }
 } elseif ($remoteChanged.Count -gt 0) {
