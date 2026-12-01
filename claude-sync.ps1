@@ -62,7 +62,7 @@ if ($Init) { Invoke-SyncInit }
 
 $config = Load-SyncConfig
 if ($null -eq $config) {
-    Write-Host "Not set up on this machine yet."
+    Write-Warn "Not set up on this machine yet."
     if (-not (Confirm-Prompt "Run setup now?")) { exit 0 }
     Invoke-SyncInit
     $config = Load-SyncConfig
@@ -99,27 +99,28 @@ if ($fetchOk) {
 }
 
 Write-Host ""
-Write-Host "Repo       : $($config.repoUrl)"
+Write-Heading "claude-sync"
+Write-Field "Repo      " "$($config.repoUrl)"
 if ($config.repoSubdir) {
-    Write-Host "Subdir     : $($config.repoSubdir)"
+    Write-Field "Subdir    " "$($config.repoSubdir)"
 }
 if ($null -ne $lastTime -and $lastTime -ne '') {
-    Write-Host "Last sync  : $lastTime"
+    Write-Field "Last sync " "$lastTime"
 } else {
-    Write-Host "Last sync  : never"
+    Write-Field "Last sync " "never" Yellow
 }
 if ($null -ne $lastSync -and $lastSync -ne '') {
-    Write-Host "Commit     : $lastSync"
+    Write-Field "Commit    " "$lastSync"
 } else {
-    Write-Host "Commit     : none"
+    Write-Field "Commit    " "none"
 }
 if ($null -ne $pushedBy) {
-    Write-Host "Pushed by  : $pushedBy"
+    Write-Field "Pushed by " "$pushedBy"
 }
 Write-Host ""
 
 if (-not $fetchOk) {
-    Write-Host "[WARNING] Could not reach remote. Showing local status only."
+    Write-Warn "Could not reach the remote. Showing local status only."
     Write-Host ""
 }
 
@@ -128,20 +129,20 @@ if (-not $fetchOk) {
 $remoteChanged = @()
 if ($fetchOk) {
     if ($null -eq $lastSync -or $lastSync -eq '') {
-        Write-Host "Remote : no baseline sync yet - cannot compare"
+        Write-Field "Remote " "no baseline sync yet, cannot compare" Yellow
     } else {
         try {
             $remoteChanged = @(Get-RemoteChangedFiles $repoDir $syncDir $lastSync $filter)
             if ($remoteChanged.Count -eq 0) {
-                Write-Host "Remote : nothing to pull"
+                Write-Field "Remote " "nothing to pull" Green
             } else {
-                Write-Host "Remote : $($remoteChanged.Count) file(s) changed ($(Format-ChangeSummary $remoteChanged (Get-SubdirPrefix $repoDir $syncDir)))"
+                Write-Field "Remote " "$($remoteChanged.Count) file(s) changed ($(Format-ChangeSummary $remoteChanged (Get-SubdirPrefix $repoDir $syncDir)))" Yellow
                 if ($Verbose) {
-                    foreach ($f in $remoteChanged) { Write-Host "  [remote] $f" }
+                    foreach ($f in $remoteChanged) { Write-Ui "  [remote]" DarkGray -NoNewline; Write-Host " $f" }
                 }
             }
         } catch {
-            Write-Host "Remote : could not determine (error: $_)"
+            Write-Field "Remote " "could not determine (error: $_)" Red
         }
     }
 }
@@ -151,23 +152,23 @@ if ($fetchOk) {
 $localChanged = @()
 $localKnown = $false
 if ($null -eq $lastSync -or $lastSync -eq '') {
-    Write-Host "Local  : no baseline sync yet - cannot compare"
+    Write-Field "Local  " "no baseline sync yet, cannot compare" Yellow
 } elseif (-not (Test-Path $claudeDir)) {
-    Write-Host "Local  : .claude directory not found at $claudeDir"
+    Write-Field "Local  " ".claude directory not found at $claudeDir" Red
 } else {
     try {
         $localChanged = @(Get-LocalChangedFiles $claudeDir $repoDir $syncDir $lastSync $filter)
         $localKnown = $true
         if ($localChanged.Count -eq 0) {
-            Write-Host "Local  : nothing to push"
+            Write-Field "Local  " "nothing to push" Green
         } else {
-            Write-Host "Local  : $($localChanged.Count) file(s) changed ($(Format-ChangeSummary $localChanged (Get-SubdirPrefix $repoDir $syncDir)))"
+            Write-Field "Local  " "$($localChanged.Count) file(s) changed ($(Format-ChangeSummary $localChanged (Get-SubdirPrefix $repoDir $syncDir)))" Yellow
             if ($Verbose) {
-                foreach ($f in $localChanged) { Write-Host "  [local] $f" }
+                foreach ($f in $localChanged) { Write-Ui "  [local]" DarkGray -NoNewline; Write-Host " $f" }
             }
         }
     } catch {
-        Write-Host "Local  : could not determine (error: $_)"
+        Write-Field "Local  " "could not determine (error: $_)" Red
     }
 }
 
@@ -192,21 +193,21 @@ if ($null -ne $remotePluginsText) {
         $pluginPush = @($pluginDiffs | Where-Object { $_.Kind -eq 'push' })
         $pluginKnown = $true
         if ($pluginDiffs.Count -eq 0) {
-            Write-Host "Plugins: match the shared list"
+            Write-Field "Plugins" "match the shared list" Green
         } else {
-            if ($pluginAsk.Count -gt 0) { Write-Host "Plugins: $($pluginAsk.Count) difference(s) to review (pull asks about them)" }
-            if ($pluginPush.Count -gt 0) { Write-Host "Plugins: $($pluginPush.Count) local change(s) to push" }
+            if ($pluginAsk.Count -gt 0) { Write-Field "Plugins" "$($pluginAsk.Count) difference(s) to review (pull asks about them)" Yellow }
+            if ($pluginPush.Count -gt 0) { Write-Field "Plugins" "$($pluginPush.Count) local change(s) to push" Yellow }
             if ($Verbose) {
                 foreach ($d in $pluginDiffs) {
-                    Write-Host "  [plugin] $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
+                    Write-Ui "  [plugin]" DarkGray -NoNewline; Write-Host " $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
                 }
             }
         }
     } catch {
-        Write-Host "Plugins: could not determine (error: $_)"
+        Write-Field "Plugins" "could not determine (error: $_)" Red
     }
 } else {
-    Write-Host "Plugins: no shared plugin list yet (the next push creates it)"
+    Write-Field "Plugins" "no shared plugin list yet (the next push creates it)" Yellow
 }
 
 # CONFLICT SUMMARY
@@ -217,7 +218,7 @@ if ($localChanged.Count -gt 0 -and $remoteChanged.Count -gt 0) {
     if ($conflicts.Count -gt 0) {
         $hasConflicts = $true
         Write-Host ""
-        Write-Host "CONFLICTS: $($conflicts.Count) file(s) changed in both local and remote."
+        Write-Ui "CONFLICTS: $($conflicts.Count) file(s) changed in both local and remote." Red
     }
 }
 
@@ -245,16 +246,16 @@ function Read-NumberList {
         $picks = @($answer -split '[,\s]+' | Where-Object { $_ -ne '' })
         $bad = @($picks | Where-Object { $_ -notmatch '^\d{1,4}$' -or [int]$_ -lt 1 -or [int]$_ -gt $Max })
         if ($bad.Count -eq 0) { return @($picks | ForEach-Object { [int]$_ } | Sort-Object -Unique) }
-        Write-Host "Please enter numbers from 1 to $Max."
+        Write-Warn "Please enter numbers from 1 to $Max."
     }
 }
 
 # Pushes a change just made here; says so when the push did not complete.
 function Invoke-PushAfterChange {
     param([Parameter(Mandatory)][string]$What)
-    try { & "$PSScriptRoot\claude-sync.ps1" -Push } catch { Write-Host "Push failed: $_" }
+    try { & "$PSScriptRoot\claude-sync.ps1" -Push } catch { Write-Warn "Push failed: $_" }
     if ((Load-SyncConfig).lastSyncCommit -eq $lastSync) {
-        Write-Host "The push did not complete; the $What stays here and goes up with your next push."
+        Write-Warn "The push did not complete; the $What stays here and goes up with your next push."
     }
 }
 
@@ -272,7 +273,7 @@ function Invoke-SyncChild {
     param([Parameter(Mandatory)][hashtable]$Switches)
     # Out-Host: the child's output is shown, so only the result is returned
     try { & "$PSScriptRoot\claude-sync.ps1" @Switches | Out-Host; $LASTEXITCODE -eq 0 }
-    catch { Write-Host "Failed: $_"; $false }
+    catch { Write-Warn "Failed: $_"; $false }
 }
 
 # Lists the synced skills and, when fully in sync, offers to delete some and
@@ -283,38 +284,39 @@ function Invoke-SkillsMenu {
     # A folder counts as synced when the sync filter takes files inside it
     $synced    = @($dirs | Where-Object { Test-IsSynced "skills/$($_.Name)/SKILL.md" $filter })
     $notSynced = @($dirs | Where-Object { -not (Test-IsSynced "skills/$($_.Name)/SKILL.md" $filter) })
-    Write-Host "Synced skills:"
-    if ($synced.Count -eq 0) { Write-Host "  (none)" }
-    for ($i = 0; $i -lt $synced.Count; $i++) { Write-Host "  [$($i + 1)] $($synced[$i].Name)" }
+    Write-Heading "Synced skills:"
+    if ($synced.Count -eq 0) { Write-Note "  (none)" }
+    for ($i = 0; $i -lt $synced.Count; $i++) { Write-Option ($i + 1) $synced[$i].Name }
     if ($notSynced.Count -gt 0) {
         Write-Host ""
-        Write-Host "Not part of the sync:"
+        Write-Heading "Not part of the sync:"
         foreach ($d in $notSynced) {
             $why = switch -CaseSensitive ($d.Name) {
                 'synced' { 'skills from claude.ai (claude.ai keeps them up to date)' }
                 '.trash' { "skills Claude Code moved to its trash" }
                 default  { 'excluded in ~/.claude-sync/config.json' }
             }
-            Write-Host "  $($d.Name)/  $why"
+            Write-Host "  $($d.Name)/  " -NoNewline
+            Write-Note $why
         }
     }
     Write-Host ""
 
     if (-not (Test-FullySynced)) {
-        Write-Host "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
-        Write-Host "Pull or push from the main menu first, then try again."
+        Write-Warn "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
+        Write-Note "Pull or push from the main menu first, then try again."
         return
     }
     if ($synced.Count -eq 0) { return }
 
     $picks = @(Read-NumberList "Delete which skill(s)?" $synced.Count)
-    if ($picks.Count -eq 0) { Write-Host "Back to the main menu."; return }
+    if ($picks.Count -eq 0) { Write-Note "Back to the main menu."; return }
     $chosen = @($picks | ForEach-Object { $synced[$_ - 1] })
     Write-Host ""
-    Write-Host "This deletes from this machine and the repo:"
+    Write-Warn "This deletes from this machine and the repo:"
     foreach ($d in $chosen) { Write-Host "  $($d.Name)" }
-    Write-Host "Other machines remove them on their next pull. The repo history keeps a copy."
-    if (-not (Confirm-Prompt "Delete and push?")) { Write-Host "Back to the main menu."; return }
+    Write-Note "Other machines remove them on their next pull. The repo history keeps a copy."
+    if (-not (Confirm-Prompt "Delete and push?")) { Write-Note "Back to the main menu."; return }
 
     foreach ($d in $chosen) {
         if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -323,7 +325,7 @@ function Invoke-SkillsMenu {
         } else {
             Remove-Item -LiteralPath $d.FullName -Recurse -Force
         }
-        Write-Host "Deleted  : $($d.Name)"
+        Write-Field "Deleted" $d.Name Green
     }
     Invoke-PushAfterChange 'deletion'
     Restart-Menu
@@ -333,9 +335,9 @@ function Invoke-SkillsMenu {
 function Write-PluginState {
     param([string]$Label)
     switch ($Label) {
-        'enabled'  { Write-Host $Label -ForegroundColor Green -NoNewline }
-        'disabled' { Write-Host $Label -ForegroundColor Red -NoNewline }
-        default    { Write-Host $Label -NoNewline }
+        'enabled'  { Write-Ui $Label Green -NoNewline }
+        'disabled' { Write-Ui $Label Red -NoNewline }
+        default    { Write-Ui $Label -NoNewline }
     }
 }
 
@@ -345,7 +347,7 @@ function Write-PluginState {
 # over at the main menu after a change.
 function Invoke-PluginsMenu {
     if (-not $pluginKnown) {
-        Write-Host "Plugins: the shared plugin list is missing or could not be read; push once to create it."
+        Write-Warn "Plugins: the shared plugin list is missing or could not be read; push once to create it."
         return
     }
     # Assign first: Get-SortedIds returns its list wrapped, and @(...) around
@@ -353,11 +355,12 @@ function Invoke-PluginsMenu {
     # Only well-formed ids: they are passed to the claude CLI
     $allIds = Get-SortedIds @(, $localPlugins)
     $ids = @($allIds | Where-Object { $_ -cmatch $script:PluginIdRe })
-    Write-Host "Plugins on this machine:"
-    if ($ids.Count -eq 0) { Write-Host "  (none)" }
+    Write-Heading "Plugins on this machine:"
+    if ($ids.Count -eq 0) { Write-Note "  (none)" }
     for ($i = 0; $i -lt $ids.Count; $i++) {
         $id = $ids[$i]
-        Write-Host ("  [{0}] {1}  (here: " -f ($i + 1), $id) -NoNewline
+        Write-Ui "  [$($i + 1)]" Cyan -NoNewline
+        Write-Host " $id  (here: " -NoNewline
         Write-PluginState (Get-PluginStateLabel $localPlugins[$id])
         Write-Host ", shared: " -NoNewline
         Write-PluginState (Get-PluginStateLabel $remotePlugins.Plugins[$id])
@@ -366,38 +369,38 @@ function Invoke-PluginsMenu {
     Write-Host ""
 
     if (-not (Test-FullySynced) -or $pluginAsk.Count -gt 0 -or $pluginPush.Count -gt 0) {
-        Write-Host "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
-        Write-Host "Pull or push from the main menu first, then try again."
+        Write-Warn "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
+        Write-Note "Pull or push from the main menu first, then try again."
         return
     }
     if (-not (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue)) {
-        Write-Host "The claude CLI is not on PATH, so plugins cannot be changed from here."
+        Write-Warn "The claude CLI is not on PATH, so plugins cannot be changed from here."
         return
     }
     if ($ids.Count -eq 0) { return }
 
     $picks = @(Read-NumberList "Which plugin(s)?" $ids.Count)
-    if ($picks.Count -eq 0) { Write-Host "Back to the main menu."; return }
+    if ($picks.Count -eq 0) { Write-Note "Back to the main menu."; return }
     $chosen = @($picks | ForEach-Object { $ids[$_ - 1] })
     while ($true) {
         $action = "$(Read-Host "[U]ninstall / [D]isable / [E]nable; Enter to go back")".Trim().ToUpperInvariant()
-        if ($action -eq '') { Write-Host "Back to the main menu."; return }
+        if ($action -eq '') { Write-Note "Back to the main menu."; return }
         if ($action -in 'U', 'D', 'E') { break }
-        Write-Host "Please enter U, D or E."
+        Write-Warn "Please enter U, D or E."
     }
     $verb = @{ U = 'Uninstall'; D = 'Disable'; E = 'Enable' }[$action]
     # Already in the chosen state: nothing to do for those
     $todo = @($chosen | Where-Object {
         -not (($action -eq 'D' -and $localPlugins[$_] -eq $false) -or ($action -eq 'E' -and $localPlugins[$_] -eq $true))
     })
-    foreach ($id in @($chosen | Where-Object { $todo -cnotcontains $_ })) { Write-Host "Already $($verb.ToLowerInvariant())d: $id" }
-    if ($todo.Count -eq 0) { Write-Host "Back to the main menu."; return }
+    foreach ($id in @($chosen | Where-Object { $todo -cnotcontains $_ })) { Write-Note "Already $($verb.ToLowerInvariant())d: $id" }
+    if ($todo.Count -eq 0) { Write-Note "Back to the main menu."; return }
     Write-Host ""
-    Write-Host "$verb on this machine and in the shared plugin list:"
+    Write-Warn "$verb on this machine and in the shared plugin list:"
     foreach ($id in $todo) { Write-Host "  $id" }
-    Write-Host "Other machines are asked about it on their next pull."
-    if ($action -eq 'U') { Write-Host "Uninstall keeps the plugin's data directory." }
-    if (-not (Confirm-Prompt "$verb and push?")) { Write-Host "Back to the main menu."; return }
+    Write-Note "Other machines are asked about it on their next pull."
+    if ($action -eq 'U') { Write-Note "Uninstall keeps the plugin's data directory." }
+    if (-not (Confirm-Prompt "$verb and push?")) { Write-Note "Back to the main menu."; return }
 
     # Record the agreed state first, so the push sends exactly this change
     Save-PluginBaseline $claudeDir $syncDir
@@ -408,11 +411,11 @@ function Invoke-PluginsMenu {
             'D' { @('disable', '--scope', 'user', $id) }
             'E' { @('enable', '--scope', 'user', $id) }
         }
-        if (Invoke-ClaudePlugin $cliArgs) { $changed++ } else { Write-Host "  $verb of $id failed." }
+        if (Invoke-ClaudePlugin $cliArgs) { $changed++ } else { Write-Warn "  $verb of $id failed." }
     }
-    if ($changed -eq 0) { Write-Host "Nothing changed, so nothing to push."; return }
+    if ($changed -eq 0) { Write-Note "Nothing changed, so nothing to push."; return }
     Invoke-PushAfterChange 'plugin change'
-    Write-Host "Plugin changes take effect in new Claude Code sessions."
+    Write-Note "Plugin changes take effect in new Claude Code sessions."
     Restart-Menu
 }
 
@@ -441,36 +444,36 @@ $canBoth = $canPull -and $canPush -and -not $firstSync
 # Shown again after a diff or a file list, which can scroll it out of view
 while ($true) {
     if ($hasConflicts) {
-        Write-Host "Both local and remote changed:"
+        Write-Ui "Both local and remote changed:" Red
         foreach ($f in $conflicts) { Write-Host "  $f" }
         Write-Host ""
     }
-    Write-Host "What next?"
+    Write-Heading "What next?"
     if ($canBoth) {
-        if ($hasConflicts) { Write-Host "  [1] Pull (merge, local or remote for each conflicting file), then push" }
-        else { Write-Host "  [1] Pull, then push" }
+        if ($hasConflicts) { Write-Option 1 "Pull (merge, local or remote for each conflicting file), then push" }
+        else { Write-Option 1 "Pull, then push" }
     }
     if ($canPull) {
-        if ($firstSync) { Write-Host "  [2] Pull (first sync: replace this machine's synced files with the repo's)" }
-        elseif ($canPush) { Write-Host "  [2] Pull only (your local changes are kept for a later push)" }
-        else { Write-Host "  [2] Pull" }
+        if ($firstSync) { Write-Option 2 "Pull (first sync: replace this machine's synced files with the repo's)" Yellow }
+        elseif ($canPush) { Write-Option 2 "Pull only (your local changes are kept for a later push)" }
+        else { Write-Option 2 "Pull" }
     }
     if ($canPush) {
-        if ($firstSync -and $repoHasContent) { Write-Host "  [3] Push (first sync: replace the repo's files with this machine's)" }
-        elseif ($firstSync) { Write-Host "  [3] Push (first sync: upload this machine's files)" }
-        elseif ($remoteChanged.Count -gt 0) { Write-Host "  [3] Push only (overwrites the remote's changes made on other machines)" }
-        elseif ($canPull) { Write-Host "  [3] Push only" }
-        else { Write-Host "  [3] Push" }
+        if ($firstSync -and $repoHasContent) { Write-Option 3 "Push (first sync: replace the repo's files with this machine's)" Yellow }
+        elseif ($firstSync) { Write-Option 3 "Push (first sync: upload this machine's files)" }
+        elseif ($remoteChanged.Count -gt 0) { Write-Option 3 "Push only (overwrites the remote's changes made on other machines)" Yellow }
+        elseif ($canPull) { Write-Option 3 "Push only" }
+        else { Write-Option 3 "Push" }
     }
-    if ($hasConflicts) { Write-Host "  [D] Diff the conflicting files (- remote, + local)" }
-    if ($anyChange) { Write-Host "  [L] List the changed files" }
-    Write-Host "  [S] Skills: list them, delete when in sync"
-    Write-Host "  [P] Plugins: list them, uninstall, disable or enable when in sync"
-    Write-Host "  [Q] Quit (default)"
+    if ($hasConflicts) { Write-Option D "Diff the conflicting files (- remote, + local)" }
+    if ($anyChange) { Write-Option L "List the changed files" }
+    Write-Option S "Skills: list them, delete when in sync"
+    Write-Option P "Plugins: list them, uninstall, disable or enable when in sync"
+    Write-Option Q "Quit (default)"
     # "$()" turns $null (no input left) into '', which means quit
     $choice = "$(Read-Host "Choice [Q]")".Trim().ToUpperInvariant()
     Write-Host ""
-    if ($choice -eq '' -or $choice -eq 'Q') { Write-Host "No action taken."; break }
+    if ($choice -eq '' -or $choice -eq 'Q') { Write-Note "No action taken."; break }
     # A failed or cancelled pull or push also comes back to the menu
     if ($choice -eq '1' -and $canBoth) {
         if (Invoke-SyncChild @{ Pull = $true }) { $null = Invoke-SyncChild @{ Push = $true } }
@@ -489,10 +492,10 @@ while ($true) {
         continue
     }
     if ($choice -eq 'L' -and $anyChange) {
-        foreach ($f in $remoteChanged) { Write-Host "  [remote] $f" }
-        foreach ($f in $localChanged) { Write-Host "  [local]  $f" }
+        foreach ($f in $remoteChanged) { Write-Ui "  [remote]" DarkGray -NoNewline; Write-Host " $f" }
+        foreach ($f in $localChanged) { Write-Ui "  [local]" DarkGray -NoNewline; Write-Host "  $f" }
         foreach ($d in @($pluginAsk) + @($pluginPush)) {
-            Write-Host "  [plugin] $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
+            Write-Ui "  [plugin]" DarkGray -NoNewline; Write-Host " $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
         }
         Write-Host ""
         continue
@@ -500,6 +503,6 @@ while ($true) {
     # The submenus start over after a change; otherwise they come back here
     if ($choice -eq 'S') { Invoke-SkillsMenu; Write-Host ""; continue }
     if ($choice -eq 'P') { Invoke-PluginsMenu; Write-Host ""; continue }
-    Write-Host "Please choose one of the listed options."
+    Write-Warn "Please choose one of the listed options."
     Write-Host ""
 }

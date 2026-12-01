@@ -58,7 +58,7 @@ if [[ "$do_push" == true ]]; then sync_push "$overwrite"; exit 0; fi
 # LOAD CONFIG
 
 if ! config=$(load_sync_config 2>/dev/null); then
-    echo "Not set up on this machine yet."
+    ui_warn "Not set up on this machine yet."
     read -r -p "Run setup now? [y/N] " answer || answer=N
     [[ "$answer" =~ ^[Yy] ]] || exit 0
     sync_init
@@ -101,23 +101,24 @@ if [[ "$fetch_ok" == true ]]; then
 fi
 
 echo ""
-echo "Repo       : $repo_url"
-[[ -n "$repo_subdir" ]] && echo "Subdir     : $repo_subdir"
+ui_heading "claude-sync"
+ui_field "Repo      " "$repo_url"
+[[ -n "$repo_subdir" ]] && ui_field "Subdir    " "$repo_subdir"
 if [[ -n "$last_time" ]]; then
-    echo "Last sync  : $last_time"
+    ui_field "Last sync " "$last_time"
 else
-    echo "Last sync  : never"
+    ui_field "Last sync " "never" "$UI_YELLOW"
 fi
 if [[ -n "$last_sync" ]]; then
-    echo "Commit     : $last_sync"
+    ui_field "Commit    " "$last_sync"
 else
-    echo "Commit     : none"
+    ui_field "Commit    " "none"
 fi
-[[ -n "$pushed_by" ]] && echo "Pushed by  : $pushed_by"
+[[ -n "$pushed_by" ]] && ui_field "Pushed by " "$pushed_by"
 echo ""
 
 if [[ "$fetch_ok" == false ]]; then
-    echo "[WARNING] Could not reach remote. Showing local status only."
+    ui_warn "Could not reach the remote. Showing local status only."
     echo ""
 fi
 
@@ -126,18 +127,18 @@ fi
 remote_changed=()
 if [[ "$fetch_ok" == true ]]; then
     if [[ -z "$last_sync" ]]; then
-        echo "Remote : no baseline sync yet - cannot compare"
+        ui_field "Remote " "no baseline sync yet, cannot compare" "$UI_YELLOW"
     else
         while IFS= read -r line; do
             [[ -n "$line" ]] && remote_changed+=("$line")
         done < <(get_remote_changed_files "$repo_dir" "$sync_dir" "$last_sync" 2>/dev/null || true)
 
         if [[ ${#remote_changed[@]} -eq 0 ]]; then
-            echo "Remote : nothing to pull"
+            ui_field "Remote " "nothing to pull" "$UI_GREEN"
         else
-            echo "Remote : ${#remote_changed[@]} file(s) changed ($(format_change_summary "$(get_subdir_prefix "$repo_dir" "$sync_dir")" "${remote_changed[@]}"))"
+            ui_field "Remote " "${#remote_changed[@]} file(s) changed ($(format_change_summary "$(get_subdir_prefix "$repo_dir" "$sync_dir")" "${remote_changed[@]}"))" "$UI_YELLOW"
             if [[ "$verbose" == true ]]; then
-                for f in "${remote_changed[@]}"; do echo "  [remote] $f"; done
+                for f in "${remote_changed[@]}"; do echo "  ${UI_DIM}[remote]${UI_RESET} $f"; done
             fi
         fi
     fi
@@ -148,11 +149,11 @@ fi
 local_changed=()
 local_known=false
 if [[ -z "$last_sync" ]]; then
-    echo "Local  : no baseline sync yet - cannot compare"
+    ui_field "Local  " "no baseline sync yet, cannot compare" "$UI_YELLOW"
 elif [[ ! -d "$claude_dir" ]]; then
-    echo "Local  : .claude directory not found at $claude_dir"
+    ui_field "Local  " ".claude directory not found at $claude_dir" "$UI_RED"
 elif ! local_out=$(get_local_changed_files "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync" 2>/dev/null); then
-    echo "Local  : could not determine (git could not compare with the last sync commit)"
+    ui_field "Local  " "could not determine (git could not compare with the last sync commit)" "$UI_RED"
 else
     local_known=true
     while IFS= read -r line; do
@@ -160,11 +161,11 @@ else
     done <<< "$local_out"
 
     if [[ ${#local_changed[@]} -eq 0 ]]; then
-        echo "Local  : nothing to push"
+        ui_field "Local  " "nothing to push" "$UI_GREEN"
     else
-        echo "Local  : ${#local_changed[@]} file(s) changed ($(format_change_summary "$(get_subdir_prefix "$repo_dir" "$sync_dir")" "${local_changed[@]}"))"
+        ui_field "Local  " "${#local_changed[@]} file(s) changed ($(format_change_summary "$(get_subdir_prefix "$repo_dir" "$sync_dir")" "${local_changed[@]}"))" "$UI_YELLOW"
         if [[ "$verbose" == true ]]; then
-            for f in "${local_changed[@]}"; do echo "  [local] $f"; done
+            for f in "${local_changed[@]}"; do echo "  ${UI_DIM}[local]${UI_RESET} $f"; done
         fi
     fi
 fi
@@ -175,11 +176,11 @@ plugin_ask=() plugin_push=() plugin_known=false
 plugin_ref=HEAD
 [[ "$fetch_ok" == true ]] && plugin_ref=FETCH_HEAD
 if ! remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "$repo_dir" "$sync_dir")$PLUGINS_FILE" 2>/dev/null); then
-    echo "Plugins: no shared plugin list yet (the next push creates it)"
+    ui_field "Plugins" "no shared plugin list yet (the next push creates it)" "$UI_YELLOW"
 elif ! plugin_remote=$( (grep -q '[^[:space:]]' <<< "$remote_plugins" && printf '%s' "$remote_plugins" || echo '{}') | normalize_plugin_list 2>/dev/null) ||
     ! plugin_local=$(get_local_plugins "$claude_dir" 2>/dev/null) ||
     ! plugin_diffs=$(get_plugin_differences "$plugin_remote" "$plugin_local" "$config" 2>/dev/null); then
-    echo "Plugins: could not compare, the shared plugin list or local plugin files are not valid JSON"
+    ui_field "Plugins" "could not compare, the shared plugin list or local plugin files are not valid JSON" "$UI_RED"
 else
     plugin_ask=() plugin_push=() plugin_known=true
     while IFS= read -r line; do
@@ -187,14 +188,14 @@ else
         [[ "$line" == push$'\t'* ]] && plugin_push+=("${line#*$'\t'}")
     done <<< "$plugin_diffs"
     if [[ ${#plugin_ask[@]} -eq 0 && ${#plugin_push[@]} -eq 0 ]]; then
-        echo "Plugins: match the shared list"
+        ui_field "Plugins" "match the shared list" "$UI_GREEN"
     else
-        [[ ${#plugin_ask[@]} -gt 0 ]] && echo "Plugins: ${#plugin_ask[@]} difference(s) to review (pull asks about them)"
-        [[ ${#plugin_push[@]} -gt 0 ]] && echo "Plugins: ${#plugin_push[@]} local change(s) to push"
+        [[ ${#plugin_ask[@]} -gt 0 ]] && ui_field "Plugins" "${#plugin_ask[@]} difference(s) to review (pull asks about them)" "$UI_YELLOW"
+        [[ ${#plugin_push[@]} -gt 0 ]] && ui_field "Plugins" "${#plugin_push[@]} local change(s) to push" "$UI_YELLOW"
         if [[ "$verbose" == true ]]; then
             for line in "${plugin_ask[@]+"${plugin_ask[@]}"}" "${plugin_push[@]+"${plugin_push[@]}"}"; do
                 IFS=$'\t' read -r id rv lv <<< "$line"
-                echo "  [plugin] $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
+                echo "  ${UI_DIM}[plugin]${UI_RESET} $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
             done
         fi
     fi
@@ -213,7 +214,7 @@ if [[ ${#local_changed[@]} -gt 0 && ${#remote_changed[@]} -gt 0 ]]; then
     if [[ ${#conflicts[@]} -gt 0 ]]; then
         has_conflicts=true
         echo ""
-        echo "CONFLICTS: ${#conflicts[@]} file(s) changed in both local and remote."
+        echo "${UI_BOLD}${UI_RED}CONFLICTS: ${#conflicts[@]} file(s) changed in both local and remote.${UI_RESET}"
     fi
 fi
 
@@ -259,7 +260,7 @@ read_number_list() {
             _CS_PICKS=("${sorted[@]}")
             return 0
         fi
-        echo "Please enter numbers from 1 to $max."
+        ui_warn "Please enter numbers from 1 to $max."
     done
 }
 
@@ -268,7 +269,7 @@ read_number_list() {
 push_after_change() {
     bash "$0" --push || true
     if [[ "$(load_sync_config | jq -r '.lastSyncCommit // ""')" == "$last_sync" ]]; then
-        echo "The push did not complete; the $1 stays here and goes up with your next push."
+        ui_warn "The push did not complete; the $1 stays here and goes up with your next push."
     fi
 }
 
@@ -290,40 +291,40 @@ skills_menu() {
         # A folder counts as synced when the sync filter takes files inside it
         if is_synced "skills/$name/SKILL.md"; then synced+=("$name"); else not_synced+=("$name"); fi
     done < <(find "$claude_dir/skills" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -print0 2>/dev/null | sort -z)
-    echo "Synced skills:"
-    [[ ${#synced[@]} -eq 0 ]] && echo "  (none)"
-    for ((i = 0; i < ${#synced[@]}; i++)); do echo "  [$((i + 1))] ${synced[$i]}"; done
+    ui_heading "Synced skills:"
+    [[ ${#synced[@]} -eq 0 ]] && ui_note "  (none)"
+    for ((i = 0; i < ${#synced[@]}; i++)); do ui_option "$((i + 1))" "${synced[$i]}"; done
     if [[ ${#not_synced[@]} -gt 0 ]]; then
         echo ""
-        echo "Not part of the sync:"
+        ui_heading "Not part of the sync:"
         for name in "${not_synced[@]}"; do
             case "$name" in
                 synced) why="skills from claude.ai (claude.ai keeps them up to date)" ;;
                 .trash) why="skills Claude Code moved to its trash" ;;
                 *)      why="excluded in ~/.claude-sync/config.json" ;;
             esac
-            echo "  $name/  $why"
+            echo "  $name/  ${UI_DIM}$why${UI_RESET}"
         done
     fi
     echo ""
 
     if ! fully_synced; then
-        echo "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
-        echo "Pull or push from the main menu first, then try again."
+        ui_warn "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
+        ui_note "Pull or push from the main menu first, then try again."
         return 0
     fi
     [[ ${#synced[@]} -eq 0 ]] && return 0
 
     read_number_list "Delete which skill(s)?" "${#synced[@]}"
-    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "Back to the main menu."; return 0; }
+    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { ui_note "Back to the main menu."; return 0; }
     chosen=()
     for p in "${_CS_PICKS[@]}"; do chosen+=("${synced[$((p - 1))]}"); done
     echo ""
-    echo "This deletes from this machine and the repo:"
+    ui_warn "This deletes from this machine and the repo:"
     for name in "${chosen[@]}"; do echo "  $name"; done
-    echo "Other machines remove them on their next pull. The repo history keeps a copy."
+    ui_note "Other machines remove them on their next pull. The repo history keeps a copy."
     read -r -p "Delete and push? [y/N] " confirm || confirm=N
-    [[ "$confirm" =~ ^[Yy] ]] || { echo "Back to the main menu."; return 0; }
+    [[ "$confirm" =~ ^[Yy] ]] || { ui_note "Back to the main menu."; return 0; }
 
     for name in "${chosen[@]}"; do
         target="$claude_dir/skills/$name"
@@ -333,19 +334,18 @@ skills_menu() {
         else
             rm -rf -- "$target"
         fi
-        echo "Deleted  : $name"
+        ui_field "Deleted" "$name" "$UI_GREEN"
     done
     push_after_change deletion
     restart_menu
 }
 
-# Prints a plugin state label, on a terminal enabled green and disabled red.
-# Args: label on_tty (true/false)
+# Prints a plugin state label: enabled green, disabled red.
+# Arg: label
 paint_state() {
-    [[ "$2" == true ]] || { echo "$1"; return 0; }
     case "$1" in
-        enabled)  printf '\033[32m%s\033[0m\n' "$1" ;;
-        disabled) printf '\033[31m%s\033[0m\n' "$1" ;;
+        enabled)  echo "$UI_GREEN$1$UI_RESET" ;;
+        disabled) echo "$UI_RED$1$UI_RESET" ;;
         *)        echo "$1" ;;
     esac
 }
@@ -355,42 +355,41 @@ paint_state() {
 # list. Other machines are asked about the change on their next pull. Starts
 # over at the main menu after a change.
 plugins_menu() {
-    local ids=() todo=() id i p action verb done_word here confirm changed=0 tty=false
-    [[ -t 1 ]] && tty=true
+    local ids=() todo=() id i p action verb done_word here confirm changed=0
     if [[ "$plugin_known" != true ]]; then
-        echo "Plugins: the shared plugin list is missing or could not be read; push once to create it."
+        ui_warn "Plugins: the shared plugin list is missing or could not be read; push once to create it."
         return 0
     fi
     # Only well-formed ids: they are passed to the claude CLI
     while IFS= read -r id; do [[ -n "$id" ]] && ids+=("$id"); done \
         < <(jq -r --arg re "$PLUGIN_ID_RE" 'keys[] | select(test($re))' <<< "$plugin_local")
-    echo "Plugins on this machine:"
-    [[ ${#ids[@]} -eq 0 ]] && echo "  (none)"
+    ui_heading "Plugins on this machine:"
+    [[ ${#ids[@]} -eq 0 ]] && ui_note "  (none)"
     for ((i = 0; i < ${#ids[@]}; i++)); do
         id="${ids[$i]}"
-        echo "  [$((i + 1))] $id  (here: $(paint_state "$(_plugin_state_label "$(jq -r --arg id "$id" '.[$id]' <<< "$plugin_local")")" "$tty"), shared: $(paint_state "$(_plugin_state_label "$(jq -r --arg id "$id" '.plugins[$id]' <<< "$plugin_remote")")" "$tty"))"
+        ui_option "$((i + 1))" "$id  (here: $(paint_state "$(_plugin_state_label "$(jq -r --arg id "$id" '.[$id]' <<< "$plugin_local")")"), shared: $(paint_state "$(_plugin_state_label "$(jq -r --arg id "$id" '.plugins[$id]' <<< "$plugin_remote")")"))"
     done
     echo ""
 
     if ! fully_synced || [[ ${#plugin_ask[@]} -gt 0 || ${#plugin_push[@]} -gt 0 ]]; then
-        echo "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
-        echo "Pull or push from the main menu first, then try again."
+        ui_warn "Changing plugins here needs this machine fully in sync with the remote (no file or plugin differences)."
+        ui_note "Pull or push from the main menu first, then try again."
         return 0
     fi
     if ! command -v claude &>/dev/null; then
-        echo "The claude CLI is not on PATH, so plugins cannot be changed from here."
+        ui_warn "The claude CLI is not on PATH, so plugins cannot be changed from here."
         return 0
     fi
     [[ ${#ids[@]} -eq 0 ]] && return 0
 
     read_number_list "Which plugin(s)?" "${#ids[@]}"
-    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { echo "Back to the main menu."; return 0; }
+    [[ ${#_CS_PICKS[@]} -eq 0 ]] && { ui_note "Back to the main menu."; return 0; }
     while true; do
         read -r -p "[U]ninstall / [D]isable / [E]nable; Enter to go back: " action || action=""
         action=$(printf '%s' "$action" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
-        [[ -z "$action" ]] && { echo "Back to the main menu."; return 0; }
+        [[ -z "$action" ]] && { ui_note "Back to the main menu."; return 0; }
         [[ "$action" == U || "$action" == D || "$action" == E ]] && break
-        echo "Please enter U, D or E."
+        ui_warn "Please enter U, D or E."
     done
     case "$action" in U) verb=Uninstall done_word=uninstalled ;; D) verb=Disable done_word=disabled ;; E) verb=Enable done_word=enabled ;; esac
     for p in "${_CS_PICKS[@]}"; do
@@ -398,32 +397,32 @@ plugins_menu() {
         here=$(jq -r --arg id "$id" '.[$id]' <<< "$plugin_local")
         # Already in the chosen state: nothing to do for those
         if [[ ("$action" == D && "$here" == false) || ("$action" == E && "$here" == true) ]]; then
-            echo "Already $done_word: $id"
+            ui_note "Already $done_word: $id"
         else
             todo+=("$id")
         fi
     done
-    [[ ${#todo[@]} -eq 0 ]] && { echo "Back to the main menu."; return 0; }
+    [[ ${#todo[@]} -eq 0 ]] && { ui_note "Back to the main menu."; return 0; }
     echo ""
-    echo "$verb on this machine and in the shared plugin list:"
+    ui_warn "$verb on this machine and in the shared plugin list:"
     for id in "${todo[@]}"; do echo "  $id"; done
-    echo "Other machines are asked about it on their next pull."
-    [[ "$action" == U ]] && echo "Uninstall keeps the plugin's data directory."
+    ui_note "Other machines are asked about it on their next pull."
+    [[ "$action" == U ]] && ui_note "Uninstall keeps the plugin's data directory."
     read -r -p "$verb and push? [y/N] " confirm || confirm=N
-    [[ "$confirm" =~ ^[Yy] ]] || { echo "Back to the main menu."; return 0; }
+    [[ "$confirm" =~ ^[Yy] ]] || { ui_note "Back to the main menu."; return 0; }
 
     # Record the agreed state first, so the push sends exactly this change
     save_plugin_baseline "$claude_dir" "$sync_dir"
     for id in "${todo[@]}"; do
         case "$action" in
-            U) _claude_plugin uninstall --scope user --keep-data "$id" && changed=$((changed + 1)) || echo "  $verb of $id failed." ;;
-            D) _claude_plugin disable --scope user "$id" && changed=$((changed + 1)) || echo "  $verb of $id failed." ;;
-            E) _claude_plugin enable --scope user "$id" && changed=$((changed + 1)) || echo "  $verb of $id failed." ;;
+            U) _claude_plugin uninstall --scope user --keep-data "$id" && changed=$((changed + 1)) || ui_warn "  $verb of $id failed." ;;
+            D) _claude_plugin disable --scope user "$id" && changed=$((changed + 1)) || ui_warn "  $verb of $id failed." ;;
+            E) _claude_plugin enable --scope user "$id" && changed=$((changed + 1)) || ui_warn "  $verb of $id failed." ;;
         esac
     done
-    [[ $changed -eq 0 ]] && { echo "Nothing changed, so nothing to push."; return 0; }
+    [[ $changed -eq 0 ]] && { ui_note "Nothing changed, so nothing to push."; return 0; }
     push_after_change "plugin change"
-    echo "Plugin changes take effect in new Claude Code sessions."
+    ui_note "Plugin changes take effect in new Claude Code sessions."
     restart_menu
 }
 
@@ -456,51 +455,52 @@ can_both=false
 # Shown again after a diff or a file list, which can scroll it out of view
 while true; do
     if [[ "$has_conflicts" == true ]]; then
-        echo "Both local and remote changed:"
+        echo "${UI_BOLD}${UI_RED}Both local and remote changed:${UI_RESET}"
         for f in "${conflicts[@]}"; do echo "  $f"; done
         echo ""
     fi
-    echo "What next?"
+    ui_heading "What next?"
     if [[ "$can_both" == true ]]; then
         if [[ "$has_conflicts" == true ]]; then
-            echo "  [1] Pull (merge, local or remote for each conflicting file), then push"
+            ui_option 1 "Pull (merge, local or remote for each conflicting file), then push"
         else
-            echo "  [1] Pull, then push"
+            ui_option 1 "Pull, then push"
         fi
     fi
+    # Options that replace files on one side are yellow
     if [[ "$can_pull" == true ]]; then
         if [[ "$first_sync" == true ]]; then
-            echo "  [2] Pull (first sync: replace this machine's synced files with the repo's)"
+            ui_option 2 "Pull (first sync: replace this machine's synced files with the repo's)" "$UI_YELLOW"
         elif [[ "$can_push" == true ]]; then
-            echo "  [2] Pull only (your local changes are kept for a later push)"
+            ui_option 2 "Pull only (your local changes are kept for a later push)"
         else
-            echo "  [2] Pull"
+            ui_option 2 "Pull"
         fi
     fi
     if [[ "$can_push" == true ]]; then
         if [[ "$first_sync" == true && "$repo_has_content" == true ]]; then
-            echo "  [3] Push (first sync: replace the repo's files with this machine's)"
+            ui_option 3 "Push (first sync: replace the repo's files with this machine's)" "$UI_YELLOW"
         elif [[ "$first_sync" == true ]]; then
-            echo "  [3] Push (first sync: upload this machine's files)"
+            ui_option 3 "Push (first sync: upload this machine's files)"
         elif [[ ${#remote_changed[@]} -gt 0 ]]; then
-            echo "  [3] Push only (overwrites the remote's changes made on other machines)"
+            ui_option 3 "Push only (overwrites the remote's changes made on other machines)" "$UI_YELLOW"
         elif [[ "$can_pull" == true ]]; then
-            echo "  [3] Push only"
+            ui_option 3 "Push only"
         else
-            echo "  [3] Push"
+            ui_option 3 "Push"
         fi
     fi
-    [[ "$has_conflicts" == true ]] && echo "  [D] Diff the conflicting files (- remote, + local)"
-    [[ "$any_change" == true ]] && echo "  [L] List the changed files"
-    echo "  [S] Skills: list them, delete when in sync"
-    echo "  [P] Plugins: list them, uninstall, disable or enable when in sync"
-    echo "  [Q] Quit (default)"
+    [[ "$has_conflicts" == true ]] && ui_option D "Diff the conflicting files (- remote, + local)"
+    [[ "$any_change" == true ]] && ui_option L "List the changed files"
+    ui_option S "Skills: list them, delete when in sync"
+    ui_option P "Plugins: list them, uninstall, disable or enable when in sync"
+    ui_option Q "Quit (default)"
     # No input left (EOF) means quit
     read -r -p "Choice [Q]: " choice || choice=Q
     choice=$(printf '%s' "$choice" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
     echo ""
     case "$choice" in
-        ''|Q) echo "No action taken."; break ;;
+        ''|Q) ui_note "No action taken."; break ;;
         # A failed or cancelled pull or push also comes back to the menu
         1) if [[ "$can_both" == true ]]; then
                { bash "$0" --pull && bash "$0" --push; } || true
@@ -523,11 +523,11 @@ while true; do
                continue
            fi ;;
         L) if [[ "$any_change" == true ]]; then
-               for f in "${remote_changed[@]+"${remote_changed[@]}"}"; do echo "  [remote] $f"; done
-               for f in "${local_changed[@]+"${local_changed[@]}"}"; do echo "  [local]  $f"; done
+               for f in "${remote_changed[@]+"${remote_changed[@]}"}"; do echo "  ${UI_DIM}[remote]${UI_RESET} $f"; done
+               for f in "${local_changed[@]+"${local_changed[@]}"}"; do echo "  ${UI_DIM}[local]${UI_RESET}  $f"; done
                for line in "${plugin_ask[@]+"${plugin_ask[@]}"}" "${plugin_push[@]+"${plugin_push[@]}"}"; do
                    IFS=$'\t' read -r id rv lv <<< "$line"
-                   echo "  [plugin] $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
+                   echo "  ${UI_DIM}[plugin]${UI_RESET} $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
                done
                echo ""
                continue
@@ -536,6 +536,6 @@ while true; do
         S) skills_menu; echo ""; continue ;;
         P) plugins_menu; echo ""; continue ;;
     esac
-    echo "Please choose one of the listed options."
+    ui_warn "Please choose one of the listed options."
     echo ""
 done

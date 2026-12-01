@@ -5,6 +5,34 @@
 
 $ErrorActionPreference = 'Stop'
 
+# OUTPUT STYLE
+# Colors only on a console, and never when NO_COLOR is set (no-color.org).
+# ConsoleColor names work the same in Windows PowerShell 5.1 and PowerShell 7.
+
+$script:UiColor = (-not $env:NO_COLOR) -and -not [Console]::IsOutputRedirected
+
+function Write-Ui {
+    param([string]$Text = '', [string]$Color = '', [switch]$NoNewline)
+    if ($script:UiColor -and $Color) { Write-Host $Text -ForegroundColor $Color -NoNewline:$NoNewline }
+    else { Write-Host $Text -NoNewline:$NoNewline }
+}
+function Write-Heading { param([string]$Text) Write-Ui $Text Cyan }
+function Write-Ok { param([string]$Text) Write-Ui $Text Green }
+function Write-Warn { param([string]$Text) Write-Ui $Text Yellow }
+function Write-Note { param([string]$Text) Write-Ui $Text DarkGray }
+# A menu line: "  [key] text", the text optionally in a color
+function Write-Option {
+    param([string]$Key, [string]$Text, [string]$Color = '')
+    Write-Ui "  [$Key]" Cyan -NoNewline
+    Write-Ui " $Text" $Color
+}
+# A "Label : value" status line with a dimmed label
+function Write-Field {
+    param([string]$Label, [string]$Value, [string]$Color = '')
+    Write-Ui "$Label :" DarkGray -NoNewline
+    Write-Ui " $Value" $Color
+}
+
 # CONFIG
 
 function Get-SyncConfigPath {
@@ -461,7 +489,8 @@ function Show-ConflictDiff {
             Remove-Item -LiteralPath $repoFull -Force
         }
         Write-Host ""
-        Write-Host "Diff of ${RepoRel} (- remote, + local):"
+        Write-Ui "Diff of ${RepoRel}" Cyan -NoNewline
+        Write-Host " (- remote, + local):"
         # File content is untrusted: control characters become '?' so escape
         # sequences cannot drive the terminal. The diff goes through a file
         # because PowerShell splits native output on a lone CR, which would let
@@ -560,12 +589,13 @@ function Resolve-ConflictFiles {
     $prefix = Get-SubdirPrefix $RepoDir $SyncDir
     $result = @{}
     Write-Host ""
-    Write-Host "CONFLICT: $($ConflictFiles.Count) file(s) changed both locally and remotely."
+    Write-Ui "CONFLICT: $($ConflictFiles.Count) file(s) changed both locally and remotely." Red
     for ($i = 0; $i -lt $ConflictFiles.Count; $i++) {
         $repoRel   = $ConflictFiles[$i]
         $claudeRel = ConvertTo-ClaudeRelPath $repoRel $prefix
         Write-Host ""
-        Write-Host "[$($i + 1)/$($ConflictFiles.Count)] $repoRel"
+        Write-Ui "[$($i + 1)/$($ConflictFiles.Count)]" Cyan -NoNewline
+        Write-Host " $repoRel"
         while ($true) {
             $response = Read-Host "[M]erge / [L]ocal / [R]emote / [D]iff"
             # No console input left: stop rather than loop forever
@@ -576,20 +606,21 @@ function Resolve-ConflictFiles {
                 Show-ConflictDiff $ClaudeDir $RepoDir $SyncDir $repoRel
                 # Name the file again: a long diff scrolls the header away
                 Write-Host ""
-                Write-Host "[$($i + 1)/$($ConflictFiles.Count)] $repoRel"
+                Write-Ui "[$($i + 1)/$($ConflictFiles.Count)]" Cyan -NoNewline
+                Write-Host " $repoRel"
                 continue
             }
             if ($response -match '^[Mm]') {
                 $merge = Merge-ConflictFile $ClaudeDir $RepoDir $SyncDir $repoRel $BaseCommit $TmpDir
                 if ($merge.Path) {
-                    Write-Host "Merged cleanly."
+                    Write-Ok "Merged cleanly."
                     $result[$claudeRel] = $merge.Path
                     break
                 }
-                Write-Host "Cannot merge automatically ($($merge.Reason)). Choose L or R."
+                Write-Warn "Cannot merge automatically ($($merge.Reason)). Choose L or R."
                 continue
             }
-            Write-Host "Please enter M, L, R or D."
+            Write-Warn "Please enter M, L, R or D."
         }
     }
     return $result
@@ -633,10 +664,10 @@ function Show-ScriptUpdateNotice {
         $behind = [int]$Matches[2]
         if ($behind -eq 0) { return }
         if ($ahead -gt 0) {
-            Write-Host "Script updates available: $behind new commit(s) upstream, but your checkout also has $ahead local commit(s)."
+            Write-Warn "Script updates available: $behind new commit(s) upstream, but your checkout also has $ahead local commit(s)."
             Write-Host "  Merge or rebase in `"$ScriptDir`" to update."
         } else {
-            Write-Host "Script updates available: $behind new commit(s) upstream. To update, run:"
+            Write-Warn "Script updates available: $behind new commit(s) upstream. To update, run:"
             Write-Host "  git -C `"$ScriptDir`" pull --ff-only"
         }
         Write-Host ""
@@ -934,7 +965,7 @@ function Write-PluginList {
         (ConvertTo-PluginListJson $new -Compress) -ceq (ConvertTo-PluginListJson $remote -Compress)) { return }
     New-Item -ItemType Directory -Force -Path $SyncDir | Out-Null
     [IO.File]::WriteAllText($path, (ConvertTo-PluginListJson $new) + "`n", [Text.UTF8Encoding]::new($false))
-    Write-Host "  Plugins  : shared plugin list updated"
+    Write-Field "  Plugins " "shared plugin list updated"
 }
 
 # Push and pull: records the plugin states now agreed with the remote.
@@ -1065,7 +1096,7 @@ function Sync-PluginsAfterPull {
     $ask     = @($diffs | Where-Object { $_.Kind -eq 'ask' })
 
     if ($pending.Count -gt 0) {
-        Write-Host "Plugin changes on this machine, sent on next push:"
+        Write-Heading "Plugin changes on this machine, sent on next push:"
         foreach ($d in $pending) {
             Write-Host "  $($d.Id): $(Get-PluginStateLabel $d.Local) here, $(Get-PluginStateLabel $d.Remote) in shared list"
         }
@@ -1076,7 +1107,7 @@ function Sync-PluginsAfterPull {
     }
 
     Write-Host ""
-    Write-Host "Plugins differ between this machine and the shared list:"
+    Write-Heading "Plugins differ between this machine and the shared list:"
     foreach ($d in $ask) {
         Write-Host "  $($d.Id): shared $(Get-PluginStateLabel $d.Remote), here $(Get-PluginStateLabel $d.Local)"
     }
@@ -1084,12 +1115,12 @@ function Sync-PluginsAfterPull {
     # -NonInteractive (e.g. a scheduled task) keeps a console but Read-Host fails
     $nonInteractive = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^(--?|/|[\u2013\u2014\u2015])noni' }).Count -gt 0
     if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive -or $nonInteractive) {
-        Write-Host "No console input, so no plugin changes were made. Run the pull in a terminal to choose."
+        Write-Warn "No console input, so no plugin changes were made. Run the pull in a terminal to choose."
         Save-PullPluginState $ClaudeDir $remote $askIds @() @()
         return
     }
     if (-not (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue)) {
-        Write-Host "claude CLI not found on PATH, so no plugin changes were made."
+        Write-Warn "claude CLI not found on PATH, so no plugin changes were made."
         Save-PullPluginState $ClaudeDir $remote $askIds @() @()
         return
     }
@@ -1112,12 +1143,13 @@ function Sync-PluginsAfterPull {
         $answer = $auto[$cat]
         if (-not $answer) {
             Write-Host ""
-            Write-Host "$($d.Id) (shared: $(Get-PluginStateLabel $d.Remote), here: $(Get-PluginStateLabel $d.Local))"
+            Write-Ui "$($d.Id)" Cyan -NoNewline
+            Write-Host " (shared: $(Get-PluginStateLabel $d.Remote), here: $(Get-PluginStateLabel $d.Local))"
             while ($true) {
                 $answer = (Read-Host "  $choices")
                 $answer = if ($answer.Length -gt 0) { $answer.Substring(0, 1).ToUpperInvariant() } else { '' }
                 if ($answer -ne '' -and $choices.Contains("[$answer]")) { break }
-                Write-Host "  Please enter one of the bracketed letters."
+                Write-Warn "  Please enter one of the bracketed letters."
             }
             $remaining = 0
             for ($j = $i + 1; $j -lt $ask.Count; $j++) {
@@ -1132,11 +1164,11 @@ function Sync-PluginsAfterPull {
             'I' {
                 $ok = (Confirm-PluginMarketplace $id $remote $ClaudeDir) -and
                       (Invoke-ClaudePlugin @('install', '--scope', 'user', $id))
-                if (-not $ok) { Write-Host "  Install of $id failed or was skipped." }
+                if (-not $ok) { Write-Warn "  Install of $id failed or was skipped." }
             }
-            'E' { if (-not (Invoke-ClaudePlugin @('enable', '--scope', 'user', $id))) { Write-Host "  Enable of $id failed." } }
-            'D' { if (-not (Invoke-ClaudePlugin @('disable', '--scope', 'user', $id))) { Write-Host "  Disable of $id failed." } }
-            'U' { if (-not (Invoke-ClaudePlugin @('uninstall', '--scope', 'user', '--keep-data', $id))) { Write-Host "  Uninstall of $id failed." } }
+            'E' { if (-not (Invoke-ClaudePlugin @('enable', '--scope', 'user', $id))) { Write-Warn "  Enable of $id failed." } }
+            'D' { if (-not (Invoke-ClaudePlugin @('disable', '--scope', 'user', $id))) { Write-Warn "  Disable of $id failed." } }
+            'U' { if (-not (Invoke-ClaudePlugin @('uninstall', '--scope', 'user', '--keep-data', $id))) { Write-Warn "  Uninstall of $id failed." } }
             'P' { $push.Add($id) }
             'N' { $never.Add($id) }
         }
@@ -1180,7 +1212,7 @@ function Invoke-SyncInit {
         Write-Host "Re-running init will re-clone the repo and overwrite the current config."
         if (-not (Confirm-Prompt "Continue?")) {
             # Back to the caller, which shows the menu with the current config
-            Write-Host "Aborted."
+            Write-Note "Aborted."
             return
         }
     }
@@ -1208,12 +1240,12 @@ function Invoke-SyncInit {
     $syncRoot  = Split-Path $repoDir -Parent
 
     Write-Host ""
-    Write-Host "Claude dir : $claudeDir"
-    Write-Host "Repo cache : $repoDir"
+    Write-Field "Claude dir " $claudeDir
+    Write-Field "Repo cache " $repoDir
     if ($repoSubdir -ne '') {
-        Write-Host "Sync subdir: $repoSubdir"
+        Write-Field "Sync subdir" $repoSubdir
     }
-    Write-Host "Config     : $(Get-SyncConfigPath)"
+    Write-Field "Config     " (Get-SyncConfigPath)
     Write-Host ""
 
     # ENSURE SYNC ROOT EXISTS
@@ -1230,14 +1262,14 @@ function Invoke-SyncInit {
             Remove-Item $repoDir -Recurse -Force
         } else {
             # Nothing changed yet; the caller shows the menu if a config exists
-            Write-Host "Aborted."
+            Write-Note "Aborted."
             return
         }
     }
 
     # CLONE
 
-    Write-Host "Cloning $repoUrl ..."
+    Write-Note "Cloning $repoUrl ..."
     & git clone $repoUrl $repoDir
     if ($LASTEXITCODE -ne 0) {
         Write-Error "git clone failed."
@@ -1283,7 +1315,7 @@ function Invoke-SyncInit {
     Save-SyncConfig $config
 
     Write-Host ""
-    Write-Host "Init complete."
+    Write-Ok "Init complete."
     if ($isEmpty) {
         Write-Host "The repo is empty, so the first sync is a push of this machine's files."
     } else {
@@ -1315,7 +1347,7 @@ function Invoke-SyncPull {
 
     # FETCH
 
-    Write-Host "Fetching from remote..."
+    Write-Note "Fetching from remote..."
     Invoke-Git $repoDir @('fetch', 'origin')
 
     # CHECK IF REMOTE HAS ANYTHING NEW
@@ -1329,7 +1361,7 @@ function Invoke-SyncPull {
     }
 
     if ($remoteHead -eq $lastSync -and -not $Force) {
-        Write-Host "Already up to date."
+        Write-Ok "Already up to date."
         Sync-PluginsAfterPull $claudeDir $syncDir
         exit 0
     }
@@ -1345,7 +1377,7 @@ function Invoke-SyncPull {
     $resolutions = @{}
 
     if ($null -ne $lastSync -and (Test-Path $claudeDir)) {
-        Write-Host "Checking for conflicts..."
+        Write-Note "Checking for conflicts..."
         $conflictInfo = Test-ConflictExists $claudeDir $repoDir $syncDir $lastSync $filter
 
         if ($conflictInfo.HasConflict) {
@@ -1369,9 +1401,9 @@ function Invoke-SyncPull {
         if ($null -eq $lastSync) {
             # First sync: .claude exists but we have no baseline - be extra careful
             Write-Host ""
-            Write-Host "WARNING: $claudeDir already exists and no previous sync baseline was found."
+            Write-Warn "WARNING: $claudeDir already exists and no previous sync baseline was found."
             if (-not (Confirm-Prompt "Overwrite files in $claudeDir with repo contents?")) {
-                Write-Host "Aborted."
+                Write-Note "Aborted."
                 exit 0
             }
         }
@@ -1386,7 +1418,7 @@ function Invoke-SyncPull {
     } catch {
         # Fast-forward failed (diverged history) - reset hard; the repo is only a
         # mirror, and kept or merged files are pushed from .claude afterwards
-        Write-Host "Fast-forward merge not possible; resetting to remote HEAD..."
+        Write-Note "Fast-forward merge not possible; resetting to remote HEAD..."
         Invoke-Git $repoDir @('reset', '--hard', 'FETCH_HEAD') | Out-Null
     }
 
@@ -1403,12 +1435,12 @@ function Invoke-SyncPull {
         Copy-Item -LiteralPath $resolutions[$rel] -Destination $dest -Force
     }
 
-    Write-Host "Pulled   : $($copied.Count) file(s) to $claudeDir."
+    Write-Field "Pulled  " "$($copied.Count) file(s) to $claudeDir." Green
     if ($deleted.Count -gt 0) {
-        Write-Host "Removed  : $($deleted.Count) stale file(s) from $claudeDir."
+        Write-Field "Removed " "$($deleted.Count) stale file(s) from $claudeDir."
     }
     if ($keep.Count -gt 0) {
-        Write-Host "Kept     : $($keep.Count) local change(s), not on the remote yet. Run claude-sync -Push to upload them."
+        Write-Field "Kept    " "$($keep.Count) local change(s), not on the remote yet. Run claude-sync -Push to upload them." Yellow
     }
 
     # UPDATE CONFIG
@@ -1425,7 +1457,7 @@ function Invoke-SyncPull {
 
     Sync-PluginsAfterPull $claudeDir $syncDir
 
-    Write-Host "Pull complete."
+    Write-Ok "Pull complete."
 }
 
 # Copy ~/.claude to the repo, commit, and push.
@@ -1458,13 +1490,13 @@ function Invoke-SyncPush {
 
     # CHECK IF REMOTE IS AHEAD
 
-    Write-Host "Fetching remote status..."
+    Write-Note "Fetching remote status..."
     # Offline: stop before committing, so no local-only commit is left behind
     # that a later push would not send. Nothing has been changed at this point.
     try {
         Invoke-Git $repoDir @('fetch', 'origin') | Out-Null
     } catch {
-        Write-Host "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
+        Write-Warn "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
         exit 1
     }
     # An empty remote has no head yet: that is the first push, not an error
@@ -1474,10 +1506,10 @@ function Invoke-SyncPush {
     if ($null -ne $remoteHead -and $null -ne $lastSync -and $remoteHead -ne $lastSync) {
         if (-not $Overwrite) {
             Write-Host ""
-            Write-Host "Remote has new commits since your last sync."
-            Write-Host "  [1] Pull first, then push (default): conflicts are resolved file by file"
-            Write-Host "  [2] Push anyway: your files replace the remote's, including changes made on other machines"
-            Write-Host "  [3] Abort"
+            Write-Warn "Remote has new commits since your last sync."
+            Write-Option 1 "Pull first, then push (default): conflicts are resolved file by file"
+            Write-Option 2 "Push anyway: your files replace the remote's, including changes made on other machines" Yellow
+            Write-Option 3 "Abort"
             $choice = Read-Host "Choice [1]"
             # No input left: abort, nothing changes
             if ($null -eq $choice) { $choice = '3' }
@@ -1490,7 +1522,7 @@ function Invoke-SyncPush {
                 }
                 '2' { }
                 default {
-                    Write-Host "Aborted."
+                    Write-Note "Aborted."
                     exit 0
                 }
             }
@@ -1503,13 +1535,13 @@ function Invoke-SyncPush {
 
     # STAGE FILES
 
-    Write-Host "Copying $claudeDir to repo..."
+    Write-Note "Copying $claudeDir to repo..."
     $copied  = Copy-ClaudeToRepo     $claudeDir $syncDir $filter
     $deleted = Remove-StaleRepoFiles $syncDir   $claudeDir $filter
 
     if ($copied.Count -gt 0 -or $deleted.Count -gt 0) {
-        Write-Host "  Staged   : $($copied.Count) file(s)"
-        Write-Host "  Removed  : $($deleted.Count) stale file(s)"
+        Write-Field "  Staged  " "$($copied.Count) file(s)"
+        Write-Field "  Removed " "$($deleted.Count) stale file(s)"
     }
     Write-PluginList $claudeDir $syncDir $config
 
@@ -1517,7 +1549,7 @@ function Invoke-SyncPush {
 
     $status = Invoke-Git $repoDir @('status', '--porcelain')
     if ($status -eq '') {
-        Write-Host "Nothing to commit - local .claude already matches the repo."
+        Write-Ok "Nothing to commit - local .claude already matches the repo."
         Save-PluginBaseline $claudeDir $syncDir
         exit 0
     }
@@ -1527,11 +1559,11 @@ function Invoke-SyncPush {
     Invoke-Git $repoDir @('add', '-A') | Out-Null
     $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     Invoke-Git $repoDir @('commit', '-m', "sync: $timestamp from $env:COMPUTERNAME") | Out-Null
-    Write-Host "Committed."
+    Write-Ok "Committed."
 
     # PUSH
 
-    Write-Host "Pushing to remote..."
+    Write-Note "Pushing to remote..."
     $pushed = $false
     try {
         Invoke-Git $repoDir @('push', 'origin') | Out-Null
@@ -1556,5 +1588,5 @@ function Invoke-SyncPush {
     Save-SyncConfig $config
     Save-PluginBaseline $claudeDir $syncDir
 
-    Write-Host "Push complete."
+    Write-Ok "Push complete."
 }

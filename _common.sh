@@ -5,6 +5,35 @@
 
 set -euo pipefail
 
+# OUTPUT STYLE
+# Colors only on a terminal, and never when NO_COLOR is set (no-color.org).
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    UI_RESET=$'\033[0m' UI_BOLD=$'\033[1m' UI_DIM=$'\033[2m'
+    UI_RED=$'\033[31m' UI_GREEN=$'\033[32m' UI_YELLOW=$'\033[33m' UI_CYAN=$'\033[36m'
+else
+    UI_RESET='' UI_BOLD='' UI_DIM='' UI_RED='' UI_GREEN='' UI_YELLOW='' UI_CYAN=''
+fi
+
+ui_heading() { printf '%s%s%s\n' "$UI_BOLD$UI_CYAN" "$*" "$UI_RESET"; }
+ui_ok()      { printf '%s%s%s\n' "$UI_GREEN" "$*" "$UI_RESET"; }
+ui_warn()    { printf '%s%s%s\n' "$UI_YELLOW" "$*" "$UI_RESET"; }
+ui_note()    { printf '%s%s%s\n' "$UI_DIM" "$*" "$UI_RESET"; }
+# Always to stderr, colored only when stderr is a terminal
+ui_error() {
+    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+        printf '\033[1;31mError:\033[0m %s\n' "$*" >&2
+    else
+        printf 'Error: %s\n' "$*" >&2
+    fi
+}
+# A menu line: "  [key] text", the text optionally in a color.
+# Args: key text [color]
+ui_option() { printf '  %s[%s]%s %s%s%s\n' "$UI_BOLD$UI_CYAN" "$1" "$UI_RESET" "${3:-}" "$2" "$UI_RESET"; }
+# A "Label : value" status line with a dimmed label.
+# Args: label value [color]
+ui_field() { printf '%s%s :%s %s%s%s\n' "$UI_DIM" "$1" "$UI_RESET" "${3:-}" "$2" "$UI_RESET"; }
+
 # CONFIG
 
 get_sync_config_path() {
@@ -25,7 +54,7 @@ save_sync_config() {
     path="$(get_sync_config_path)"
     # Never replace the config with anything but a single JSON object
     if ! jq -se 'length == 1 and (.[0] | type == "object")' <<< "$config" >/dev/null 2>&1; then
-        echo "Error: refusing to write an invalid sync config to $path" >&2
+        ui_error "refusing to write an invalid sync config to $path"
         return 1
     fi
     mkdir -p "$(dirname "$path")"
@@ -466,7 +495,7 @@ _linux_pkg_hint() {
 
 assert_git_available() {
     if ! command -v git &>/dev/null; then
-        echo "Error: git is not installed or not on PATH." >&2
+        ui_error "git is not installed or not on PATH."
         echo "" >&2
         _install_hint git
         exit 1
@@ -475,7 +504,7 @@ assert_git_available() {
 
 assert_gh_available() {
     if ! command -v gh &>/dev/null; then
-        echo "Error: GitHub CLI (gh) is not installed or not on PATH." >&2
+        ui_error "GitHub CLI (gh) is not installed or not on PATH."
         echo "" >&2
         _install_hint gh
         exit 1
@@ -486,21 +515,21 @@ assert_gh_authenticated() {
     # Empty stdin: a check must not swallow input typed ahead for the next
     # prompt (in WSL, gh may run the Windows gh.exe, which reads the terminal)
     if ! gh auth status </dev/null &>/dev/null; then
-        echo "Error: GitHub CLI is not authenticated. Run: gh auth login" >&2
+        ui_error "GitHub CLI is not authenticated. Run: gh auth login"
         exit 1
     fi
 }
 
 assert_jq_available() {
     if ! command -v jq &>/dev/null; then
-        echo "Error: jq is not installed or not on PATH." >&2
+        ui_error "jq is not installed or not on PATH."
         echo "" >&2
         _install_hint jq
         exit 1
     fi
     # IN and $ARGS need jq 1.6
     if ! jq -n 'IN(1; 1) and ($ARGS | type == "object")' >/dev/null 2>&1; then
-        echo "Error: jq 1.6 or newer is required (found $(jq --version 2>&1))." >&2
+        ui_error "jq 1.6 or newer is required (found $(jq --version 2>&1))."
         exit 1
     fi
 }
@@ -536,7 +565,7 @@ show_conflict_diff() {
         else
             rm -f "$repo_dir/$repo_rel"
         fi
-        printf '\nDiff of %s (- remote, + local):\n' "$repo_rel"
+        printf '\n%sDiff of %s%s (- remote, + local):\n' "$UI_BOLD$UI_CYAN" "$repo_rel" "$UI_RESET"
         # File content is untrusted: control characters (C0, DEL, UTF-8 C1) become
         # '?' so escape sequences cannot drive the terminal, then colour is added here
         git -C "$repo_dir" -c core.safecrlf=false --no-pager diff --no-color FETCH_HEAD -- "$repo_rel" \
@@ -620,15 +649,15 @@ resolve_conflict_files() {
     _CS_KEEP=()
     _CS_MERGED_FROM=()
     _CS_MERGED_TO=()
-    printf '\nCONFLICT: %d file(s) changed both locally and remotely.\n' "$#" >/dev/tty
+    printf '\n%sCONFLICT: %d file(s) changed both locally and remotely.%s\n' "$UI_BOLD$UI_RED" "$#" "$UI_RESET" >/dev/tty
     for repo_rel in "$@"; do
         claude_rel=$(to_claude_rel "$repo_rel" "$prefix") || continue
-        printf '\n[%d/%d] %s\n' "$i" "$#" "$repo_rel" >/dev/tty
+        printf '\n%s[%d/%d]%s %s\n' "$UI_BOLD$UI_CYAN" "$i" "$#" "$UI_RESET" "$repo_rel" >/dev/tty
         i=$((i + 1))
         while true; do
             # No input left (EOF): stop rather than loop forever
             if ! read -r -p "[M]erge / [L]ocal / [R]emote / [D]iff " response </dev/tty; then
-                echo "No input for conflict resolution; nothing was changed." >&2
+                ui_warn "No input for conflict resolution; nothing was changed." >&2
                 exit 1
             fi
             if [[ "$response" =~ ^[Ll] ]]; then
@@ -639,16 +668,16 @@ resolve_conflict_files() {
             elif [[ "$response" =~ ^[Dd] ]]; then
                 show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$repo_rel"
                 # Name the file again: a long diff scrolls the header away
-                printf '\n[%d/%d] %s\n' "$((i - 1))" "$#" "$repo_rel" >/dev/tty
+                printf '\n%s[%d/%d]%s %s\n' "$UI_BOLD$UI_CYAN" "$((i - 1))" "$#" "$UI_RESET" "$repo_rel" >/dev/tty
             elif [[ "$response" =~ ^[Mm] ]]; then
                 if reason=$(merge_conflict_file "$claude_dir" "$repo_dir" "$sync_dir" "$repo_rel" "$base_commit" "$tmp_dir"); then
-                    printf 'Merged cleanly.\n' >/dev/tty
+                    ui_ok 'Merged cleanly.' >/dev/tty
                     _CS_KEEP+=("$claude_rel")
                     _CS_MERGED_FROM+=("$tmp_dir/merged/$repo_rel")
                     _CS_MERGED_TO+=("$claude_rel")
                     break
                 fi
-                printf 'Cannot merge automatically (%s). Choose L or R.\n' "$reason" >/dev/tty
+                ui_warn "Cannot merge automatically ($reason). Choose L or R." >/dev/tty
             else
                 printf 'Please enter M, L, R or D.\n' >/dev/tty
             fi
@@ -696,11 +725,11 @@ show_script_update_notice() {
     [[ "$ahead" =~ ^[0-9]+$ && "$behind" =~ ^[0-9]+$ ]] || return 0
     (( behind > 0 )) || return 0
     if (( ahead > 0 )); then
-        printf 'Script updates available: %s new commit(s) upstream, but your checkout also has %s local commit(s).\n  Merge or rebase in "%s" to update.\n\n' \
-            "$behind" "$ahead" "$script_dir" >&2
+        printf '%sScript updates available:%s %s new commit(s) upstream, but your checkout also has %s local commit(s).\n  Merge or rebase in "%s" to update.\n\n' \
+            "$UI_YELLOW" "$UI_RESET" "$behind" "$ahead" "$script_dir" >&2
     else
-        printf 'Script updates available: %s new commit(s) upstream. To update, run:\n  git -C "%s" pull --ff-only\n\n' \
-            "$behind" "$script_dir" >&2
+        printf '%sScript updates available:%s %s new commit(s) upstream. To update, run:\n  git -C "%s" pull --ff-only\n\n' \
+            "$UI_YELLOW" "$UI_RESET" "$behind" "$script_dir" >&2
     fi
     return 0
 }
@@ -793,7 +822,7 @@ _load_plugin_state() {
         _CS_LOCAL_PLUGINS=$(get_local_plugins "$claude_dir" 2>/dev/null); then
         return 0
     fi
-    echo "Warning: plugin sync skipped, $sync_dir/$PLUGINS_FILE or this machine's plugin files are not valid JSON." >&2
+    ui_warn "Warning: plugin sync skipped, $sync_dir/$PLUGINS_FILE or this machine's plugin files are not valid JSON." >&2
     return 1
 }
 
@@ -857,7 +886,7 @@ write_plugin_list() {
     [[ "$new" == "$_CS_REMOTE_PLUGINS" && -f "$sync_dir/$PLUGINS_FILE" ]] && return 0
     mkdir -p "$sync_dir"
     printf '%s\n' "$new" > "$sync_dir/$PLUGINS_FILE"
-    echo "  Plugins  : shared plugin list updated"
+    ui_field "  Plugins " "shared plugin list updated"
 }
 
 # Push and pull: records the plugin states now agreed with the remote.
@@ -941,7 +970,7 @@ sync_plugins_after_pull() {
     done <<< "$diffs"
 
     if [[ ${#pending[@]} -gt 0 ]]; then
-        echo "Plugin changes on this machine, sent on next push:"
+        ui_heading "Plugin changes on this machine, sent on next push:"
         for line in "${pending[@]}"; do
             IFS=$'\t' read -r id rv lv <<< "$line"
             echo "  $id: $(_plugin_state_label "$lv") here, $(_plugin_state_label "$rv") in shared list"
@@ -953,7 +982,7 @@ sync_plugins_after_pull() {
     fi
 
     echo ""
-    echo "Plugins differ between this machine and the shared list:"
+    ui_heading "Plugins differ between this machine and the shared list:"
     for line in "${ask[@]}"; do
         IFS=$'\t' read -r id rv lv <<< "$line"
         echo "  $id: shared $(_plugin_state_label "$rv"), here $(_plugin_state_label "$lv")"
@@ -961,12 +990,12 @@ sync_plugins_after_pull() {
     local -a ask_ids=()
     for line in "${ask[@]}"; do ask_ids+=("${line%%$'\t'*}"); done
     if ! { : </dev/tty; } 2>/dev/null; then
-        echo "No terminal, so no plugin changes were made. Run the pull in a terminal to choose."
+        ui_warn "No terminal, so no plugin changes were made. Run the pull in a terminal to choose."
         _save_pull_plugin_state "$claude_dir" "$remote" "$(_json_array "${ask_ids[@]}")" '[]' '[]'
         return 0
     fi
     if ! command -v claude &>/dev/null; then
-        echo "claude CLI not found on PATH, so no plugin changes were made."
+        ui_warn "claude CLI not found on PATH, so no plugin changes were made."
         _save_pull_plugin_state "$claude_dir" "$remote" "$(_json_array "${ask_ids[@]}")" '[]' '[]'
         return 0
     fi
@@ -988,7 +1017,7 @@ sync_plugins_after_pull() {
         answer="${!auto_var:-}"
         if [[ -z "$answer" ]]; then
             echo ""
-            echo "$id (shared: $(_plugin_state_label "$rv"), here: $(_plugin_state_label "$lv"))"
+            echo "$UI_BOLD$UI_CYAN$id$UI_RESET (shared: $(_plugin_state_label "$rv"), here: $(_plugin_state_label "$lv"))"
             while true; do
                 read -r -p "  $choices: " answer </dev/tty
                 answer=$(printf '%s' "${answer:0:1}" | tr '[:lower:]' '[:upper:]')
@@ -1005,10 +1034,10 @@ sync_plugins_after_pull() {
             fi
         fi
         case "$answer" in
-            I) { _ensure_marketplace "$id" "$remote" "$claude_dir" && _claude_plugin install --scope user "$id"; } || echo "  Install of $id failed or was skipped." ;;
-            E) _claude_plugin enable --scope user "$id" || echo "  Enable of $id failed." ;;
-            D) _claude_plugin disable --scope user "$id" || echo "  Disable of $id failed." ;;
-            U) _claude_plugin uninstall --scope user --keep-data "$id" || echo "  Uninstall of $id failed." ;;
+            I) { _ensure_marketplace "$id" "$remote" "$claude_dir" && _claude_plugin install --scope user "$id"; } || ui_warn "  Install of $id failed or was skipped." ;;
+            E) _claude_plugin enable --scope user "$id" || ui_warn "  Enable of $id failed." ;;
+            D) _claude_plugin disable --scope user "$id" || ui_warn "  Disable of $id failed." ;;
+            U) _claude_plugin uninstall --scope user --keep-data "$id" || ui_warn "  Uninstall of $id failed." ;;
             P) push_ids+=("$id") ;;
             N) never_ids+=("$id") ;;
         esac
@@ -1068,7 +1097,7 @@ sync_init() {
         echo "Re-running init will re-clone the repo and overwrite the current config."
         if ! confirm_prompt "Continue?"; then
             # Back to the caller, which shows the menu with the current config
-            echo "Aborted."
+            ui_note "Aborted."
             return 0
         fi
     fi
@@ -1105,10 +1134,10 @@ sync_init() {
     sync_root="$(dirname "$repo_dir")"
 
     echo ""
-    echo "Claude dir : $claude_dir"
-    echo "Repo cache : $repo_dir"
-    [[ -n "$repo_subdir" ]] && echo "Sync subdir: $repo_subdir"
-    echo "Config     : $(get_sync_config_path)"
+    ui_field "Claude dir " "$claude_dir"
+    ui_field "Repo cache " "$repo_dir"
+    [[ -n "$repo_subdir" ]] && ui_field "Sync subdir" "$repo_subdir"
+    ui_field "Config     " "$(get_sync_config_path)"
     echo ""
 
     # ENSURE SYNC ROOT EXISTS
@@ -1123,16 +1152,16 @@ sync_init() {
             rm -rf "$repo_dir"
         else
             # Nothing changed yet; the caller shows the menu if a config exists
-            echo "Aborted."
+            ui_note "Aborted."
             return 0
         fi
     fi
 
     # CLONE
 
-    echo "Cloning $repo_url ..."
+    ui_note "Cloning $repo_url ..."
     if ! git clone "$repo_url" "$repo_dir"; then
-        echo "Error: git clone failed." >&2
+        ui_error "git clone failed."
         exit 1
     fi
 
@@ -1178,7 +1207,7 @@ sync_init() {
     save_sync_config "$config"
 
     echo ""
-    echo "Init complete."
+    ui_ok "Init complete."
     if [[ "$is_empty" == true ]]; then
         echo "The repo is empty, so the first sync is a push of this machine's files."
     else
@@ -1195,7 +1224,7 @@ sync_pull() {
     # LOAD CONFIG
 
     if ! config=$(load_sync_config 2>/dev/null); then
-        echo "Error: Not set up yet. Run claude-sync.sh --init first." >&2
+        ui_error "Not set up yet. Run claude-sync.sh --init first."
         exit 1
     fi
 
@@ -1217,19 +1246,19 @@ sync_pull() {
 
     # FETCH
 
-    echo "Fetching from remote..."
+    ui_note "Fetching from remote..."
     invoke_git "$repo_dir" fetch origin > /dev/null
 
     # CHECK IF REMOTE HAS ANYTHING NEW
 
     if ! remote_head=$(get_remote_head_commit "$repo_dir" 2>/dev/null); then
-        echo "Error: Could not determine remote HEAD. The repo may be empty or unreachable." >&2
+        ui_error "Could not determine remote HEAD. The repo may be empty or unreachable."
         exit 1
     fi
     remote_head="${remote_head// /}"
 
     if [[ "$remote_head" == "$last_sync" && "$force" == false ]]; then
-        echo "Already up to date."
+        ui_ok "Already up to date."
         sync_plugins_after_pull "$claude_dir" "$sync_dir"
         exit 0
     fi
@@ -1246,7 +1275,7 @@ sync_pull() {
     _CS_MERGED_TO=()
 
     if [[ -n "$last_sync" && -d "$claude_dir" ]]; then
-        echo "Checking for conflicts..."
+        ui_note "Checking for conflicts..."
         test_conflict_exists "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync"
 
         if [[ "$_CS_HAS_CONFLICT" == true ]]; then
@@ -1267,9 +1296,9 @@ sync_pull() {
     if [[ -d "$claude_dir" ]]; then
         if [[ -z "$last_sync" ]]; then
             echo ""
-            echo "WARNING: $claude_dir already exists and no previous sync baseline was found."
+            ui_warn "WARNING: $claude_dir already exists and no previous sync baseline was found."
             if ! confirm_prompt "Overwrite files in $claude_dir with repo contents?"; then
-                echo "Aborted."
+                ui_note "Aborted."
                 exit 0
             fi
         fi
@@ -1282,7 +1311,7 @@ sync_pull() {
     if ! invoke_git "$repo_dir" merge --ff-only FETCH_HEAD > /dev/null 2>&1; then
         # Fast-forward failed (diverged history) - reset hard; the repo is only a
         # mirror, and kept or merged files are pushed from .claude afterwards.
-        echo "Fast-forward merge not possible; resetting to remote HEAD..."
+        ui_note "Fast-forward merge not possible; resetting to remote HEAD..."
         invoke_git "$repo_dir" reset --hard FETCH_HEAD > /dev/null
     fi
 
@@ -1304,12 +1333,12 @@ sync_pull() {
         cp -f "${_CS_MERGED_FROM[$i]}" "$claude_dir/${_CS_MERGED_TO[$i]}"
     done
 
-    echo "Pulled   : ${#copied[@]} file(s) to $claude_dir."
+    ui_field "Pulled  " "${#copied[@]} file(s) to $claude_dir." "$UI_GREEN"
     if [[ ${#deleted[@]} -gt 0 ]]; then
-        echo "Removed  : ${#deleted[@]} stale file(s) from $claude_dir."
+        ui_field "Removed " "${#deleted[@]} stale file(s) from $claude_dir."
     fi
     if [[ ${#_CS_KEEP[@]} -gt 0 ]]; then
-        echo "Kept     : ${#_CS_KEEP[@]} local change(s), not on the remote yet. Run claude-sync.sh --push to upload them."
+        ui_field "Kept    " "${#_CS_KEEP[@]} local change(s), not on the remote yet. Run claude-sync.sh --push to upload them." "$UI_YELLOW"
     fi
 
     # UPDATE CONFIG
@@ -1323,7 +1352,7 @@ sync_pull() {
 
     sync_plugins_after_pull "$claude_dir" "$sync_dir"
 
-    echo "Pull complete."
+    ui_ok "Pull complete."
 }
 
 # Copy ~/.claude to the repo, commit, and push.
@@ -1334,7 +1363,7 @@ sync_push() {
     # LOAD CONFIG
 
     if ! config=$(load_sync_config 2>/dev/null); then
-        echo "Error: Not set up yet. Run claude-sync.sh --init first." >&2
+        ui_error "Not set up yet. Run claude-sync.sh --init first."
         exit 1
     fi
 
@@ -1357,18 +1386,18 @@ sync_push() {
     # CHECK .CLAUDE EXISTS
 
     if [[ ! -d "$claude_dir" ]]; then
-        echo "Error: .claude directory not found at $claude_dir" >&2
+        ui_error ".claude directory not found at $claude_dir"
         exit 1
     fi
 
     # CHECK IF REMOTE IS AHEAD
 
-    echo "Fetching remote status..."
+    ui_note "Fetching remote status..."
     remote_head=""
     # Offline: stop before committing, so no local-only commit is left behind
     # that a later push would not send. Nothing has been changed at this point.
     if ! invoke_git "$repo_dir" fetch origin > /dev/null 2>&1; then
-        echo "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
+        ui_warn "Could not reach the remote, so nothing was pushed. Your files are unchanged; run push again when online."
         exit 1
     fi
     # An empty remote has no head yet: that is the first push, not an error
@@ -1381,10 +1410,10 @@ sync_push() {
     if [[ -n "$remote_head" && -n "$last_sync" && "$remote_head" != "$last_sync" ]]; then
         if [[ "$overwrite" == false ]]; then
             echo ""
-            echo "Remote has new commits since your last sync."
-            echo "  [1] Pull first, then push (default): conflicts are resolved file by file"
-            echo "  [2] Push anyway: your files replace the remote's, including changes made on other machines"
-            echo "  [3] Abort"
+            ui_warn "Remote has new commits since your last sync."
+            ui_option 1 "Pull first, then push (default): conflicts are resolved file by file"
+            ui_option 2 "Push anyway: your files replace the remote's, including changes made on other machines" "$UI_YELLOW"
+            ui_option 3 "Abort"
             # No terminal or no input left: abort, nothing changes
             read -r -p "Choice [1]: " choice </dev/tty || choice=3
             case "${choice:-1}" in
@@ -1395,7 +1424,7 @@ sync_push() {
                     ;;
                 2) ;;
                 *)
-                    echo "Aborted."
+                    ui_note "Aborted."
                     exit 0
                     ;;
             esac
@@ -1408,7 +1437,7 @@ sync_push() {
 
     # STAGE FILES
 
-    echo "Copying $claude_dir to repo..."
+    ui_note "Copying $claude_dir to repo..."
     copied=()
     while IFS= read -r line; do
         [[ -n "$line" ]] && copied+=("$line")
@@ -1420,8 +1449,8 @@ sync_push() {
     done < <(remove_stale_repo_files "$sync_dir" "$claude_dir")
 
     if [[ ${#copied[@]} -gt 0 || ${#deleted[@]} -gt 0 ]]; then
-        echo "  Staged   : ${#copied[@]} file(s)"
-        echo "  Removed  : ${#deleted[@]} stale file(s)"
+        ui_field "  Staged  " "${#copied[@]} file(s)"
+        ui_field "  Removed " "${#deleted[@]} stale file(s)"
     fi
     write_plugin_list "$claude_dir" "$sync_dir" "$config"
 
@@ -1429,7 +1458,7 @@ sync_push() {
 
     status=$(invoke_git "$repo_dir" status --porcelain)
     if [[ -z "$status" ]]; then
-        echo "Nothing to commit - local .claude already matches the repo."
+        ui_ok "Nothing to commit - local .claude already matches the repo."
         save_plugin_baseline "$claude_dir" "$sync_dir"
         exit 0
     fi
@@ -1439,18 +1468,18 @@ sync_push() {
     invoke_git "$repo_dir" add -A > /dev/null
     timestamp=$(date '+%Y-%m-%d %H:%M:%S')
     invoke_git "$repo_dir" commit -m "sync: $timestamp from $(hostname)" > /dev/null
-    echo "Committed."
+    ui_ok "Committed."
 
     # PUSH
 
-    echo "Pushing to remote..."
+    ui_note "Pushing to remote..."
     if ! invoke_git "$repo_dir" push origin > /dev/null 2>&1; then
         # First push to an empty repo needs --set-upstream.
         branch=$(invoke_git "$repo_dir" branch --show-current)
         branch="${branch// /}"
         [[ -z "$branch" ]] && branch="main"
         if ! invoke_git "$repo_dir" push --set-upstream origin "$branch" > /dev/null; then
-            echo "Error: Push failed." >&2
+            ui_error "Push failed."
             exit 1
         fi
     fi
@@ -1464,5 +1493,5 @@ sync_push() {
     save_sync_config "$config"
     save_plugin_baseline "$claude_dir" "$sync_dir"
 
-    echo "Push complete."
+    ui_ok "Push complete."
 }
