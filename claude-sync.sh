@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # claude-sync.sh - The default command: show what differs between local ~/.claude
 # and the remote repo, then offer to pull or push.
-# Read-only: makes no changes to files or config.
+# Changes nothing itself until you pick an action (or delete skills with --skills).
 #
 # USAGE:
-#   bash claude-sync.sh [--verbose|-v]
+#   bash claude-sync.sh [--verbose|-v] [--skills]
 #
 # OPTIONS:
 #   --verbose, -v  List each changed file instead of just the count.
+#   --skills       List the synced skills and offer to delete some (from this
+#                  machine and the repo); only when fully in sync with the remote.
 
 set -euo pipefail
 source "$(dirname "$0")/_common.sh"
@@ -16,8 +18,10 @@ show_script_update_notice "$(dirname "$0")"
 # PARSE ARGS
 
 verbose=false
+skills=false
 for arg in "$@"; do
     [[ "$arg" == --verbose || "$arg" == -v ]] && verbose=true
+    [[ "$arg" == --skills ]] && skills=true
 done
 
 # LOAD CONFIG
@@ -108,14 +112,18 @@ fi
 # LOCAL STATUS
 
 local_changed=()
+local_known=false
 if [[ -z "$last_sync" ]]; then
     echo "Local  : no baseline sync yet - cannot compare"
 elif [[ ! -d "$claude_dir" ]]; then
     echo "Local  : .claude directory not found at $claude_dir"
+elif ! local_out=$(get_local_changed_files "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync" 2>/dev/null); then
+    echo "Local  : could not determine (git could not compare with the last sync commit)"
 else
+    local_known=true
     while IFS= read -r line; do
         [[ -n "$line" ]] && local_changed+=("$line")
-    done < <(get_local_changed_files "$claude_dir" "$repo_dir" "$sync_dir" "$last_sync" 2>/dev/null || true)
+    done <<< "$local_out"
 
     if [[ ${#local_changed[@]} -eq 0 ]]; then
         echo "Local  : nothing to push"
@@ -178,6 +186,81 @@ if [[ "$verbose" == false ]]; then
     echo "Tip: run with --verbose to list changed files."
 fi
 echo ""
+
+# SKILLS
+
+if [[ "$skills" == true ]]; then
+    synced=() not_synced=()
+    while IFS= read -r -d '' path; do
+        [[ -d "$path" ]] || continue
+        name="${path##*/}"
+        # A folder counts as synced when the sync filter takes files inside it
+        if is_synced "skills/$name/SKILL.md"; then synced+=("$name"); else not_synced+=("$name"); fi
+    done < <(find "$claude_dir/skills" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -print0 2>/dev/null | sort -z)
+    echo "Synced skills:"
+    [[ ${#synced[@]} -eq 0 ]] && echo "  (none)"
+    for ((i = 0; i < ${#synced[@]}; i++)); do echo "  [$((i + 1))] ${synced[$i]}"; done
+    if [[ ${#not_synced[@]} -gt 0 ]]; then
+        list="${not_synced[0]}"
+        for ((i = 1; i < ${#not_synced[@]}; i++)); do list+=", ${not_synced[$i]}"; done
+        echo "Not synced: $list"
+    fi
+    echo ""
+
+    # Deleting is offered only when this machine, the repo and the remote all
+    # match the last sync, so the push carries the deletion and nothing else.
+    # The remote check compares heads directly, since a failed diff reads as
+    # "no changes"
+    remote_head=""
+    [[ "$fetch_ok" == true ]] && remote_head=$(git -C "$repo_dir" rev-parse FETCH_HEAD 2>/dev/null || true)
+    if [[ "$fetch_ok" != true || "$local_known" != true || -z "$remote_head" || "$remote_head" != "$last_sync" ||
+          ${#local_changed[@]} -gt 0 || ${#remote_changed[@]} -gt 0 ]]; then
+        echo "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
+        echo "Run ./claude-sync.sh to pull or push first, then try again."
+        exit 0
+    fi
+    [[ ${#synced[@]} -eq 0 ]] && exit 0
+
+    while true; do
+        read -r -p "Delete which skill(s)? Number(s) like 2 or 1,3; Enter to quit: " answer || answer=""
+        [[ -z "${answer// /}" ]] && { echo "No action taken."; exit 0; }
+        IFS=', ' read -r -a picks <<< "$answer"
+        ok=true chosen=()
+        for p in "${picks[@]}"; do
+            [[ -z "$p" ]] && continue
+            # No leading zero (bash would read it as octal), at most 4 digits
+            if [[ "$p" =~ ^[1-9][0-9]{0,3}$ ]] && (( p <= ${#synced[@]} )); then
+                _in_list "${synced[$((p - 1))]}" "${chosen[@]+"${chosen[@]}"}" || chosen+=("${synced[$((p - 1))]}")
+            else
+                ok=false
+            fi
+        done
+        [[ "$ok" == true && ${#chosen[@]} -gt 0 ]] && break
+        echo "Please enter numbers from 1 to ${#synced[@]}."
+    done
+    echo ""
+    echo "This deletes from this machine and the repo:"
+    for name in "${chosen[@]}"; do echo "  $name"; done
+    echo "Other machines remove them on their next pull. The repo history keeps a copy."
+    read -r -p "Delete and push? [y/N] " confirm || confirm=N
+    [[ "$confirm" =~ ^[Yy] ]] || { echo "No action taken."; exit 0; }
+
+    for name in "${chosen[@]}"; do
+        target="$claude_dir/skills/$name"
+        if [[ -L "$target" ]]; then
+            # A linked folder: remove the link only, never what it points to
+            rm -f -- "$target"
+        else
+            rm -rf -- "$target"
+        fi
+        echo "Deleted  : $name"
+    done
+    bash "$(dirname "$0")/claude-sync-push.sh" || true
+    if [[ "$(load_sync_config | jq -r '.lastSyncCommit // ""')" == "$last_sync" ]]; then
+        echo "The push did not complete; the deletion stays here and goes up with your next push."
+    fi
+    exit 0
+fi
 
 # ACTION PROMPTS
 

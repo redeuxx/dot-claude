@@ -263,7 +263,8 @@ get_local_changed_files() {
         local line
 
         local diff_out
-        diff_out=$(git -C "$repo_dir" diff --name-only "$commit_hash" 2>/dev/null) || true
+        # A failed diff (e.g. the commit is missing) must not read as "no changes"
+        diff_out=$(git -C "$repo_dir" diff --name-only "$commit_hash" 2>/dev/null) || exit 1
         local untracked_out
         untracked_out=$(git -C "$repo_dir" ls-files --others --exclude-standard 2>/dev/null) || true
         while IFS= read -r line; do

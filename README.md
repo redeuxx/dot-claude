@@ -68,6 +68,19 @@ The everyday command. Reports whether there are local changes to push or remote 
 
 By default only counts are shown. Pass `-Verbose` / `--verbose` to list each changed file.
 
+Pass `-Skills` / `--skills` to list the synced skills (and the skill folders that are never synced). When this machine is fully in sync with the remote (no local or remote changes, so no conflicts), you can pick skills to delete:
+
+```
+Synced skills:
+  [1] caveman
+  [2] fastapi
+Not synced: synced
+
+Delete which skill(s)? Number(s) like 2 or 1,3; Enter to quit:
+```
+
+After you confirm, the folders are deleted here and a push sends the deletion. Other machines remove them on their next pull, and the repo history keeps a copy. A skill folder that is a link is removed as a link only. When not in sync, the list is shown without the delete option; run `claude-sync` to pull or push first.
+
 ### Download settings from GitHub
 
 ```powershell

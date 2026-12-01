@@ -1,19 +1,22 @@
 # Requires -Version 5.1
 # claude-sync.ps1 - The default command: show what differs between local ~/.claude
 # and the remote repo, then offer to pull or push.
-# Read-only: makes no changes to files or config.
+# Changes nothing itself until you pick an action (or delete skills with -Skills).
 #
 # USAGE:
-#   .\claude-sync.ps1 [-Verbose]
+#   .\claude-sync.ps1 [-Verbose] [-Skills]
 #
 # OPTIONS:
 #   -Verbose  List each changed file instead of just the count.
+#   -Skills   List the synced skills and offer to delete some (from this
+#             machine and the repo); only when fully in sync with the remote.
 #
 # NOTE: You may need to allow script execution first:
 #   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 param(
-    [switch]$Verbose
+    [switch]$Verbose,
+    [switch]$Skills
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,6 +115,7 @@ if ($fetchOk) {
 # LOCAL STATUS
 
 $localChanged = @()
+$localKnown = $false
 if ($null -eq $lastSync -or $lastSync -eq '') {
     Write-Host "Local  : no baseline sync yet - cannot compare"
 } elseif (-not (Test-Path $claudeDir)) {
@@ -119,6 +123,7 @@ if ($null -eq $lastSync -or $lastSync -eq '') {
 } else {
     try {
         $localChanged = @(Get-LocalChangedFiles $claudeDir $repoDir $syncDir $lastSync $filter)
+        $localKnown = $true
         if ($localChanged.Count -eq 0) {
             Write-Host "Local  : nothing to push"
         } else {
@@ -181,6 +186,68 @@ if (-not $Verbose) {
     Write-Host "Tip: run with -Verbose to list changed files."
 }
 Write-Host ""
+
+# SKILLS
+
+if ($Skills) {
+    $skillsDir = Join-Path $claudeDir 'skills'
+    $dirs = @(Get-ChildItem -LiteralPath $skillsDir -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name)
+    # A folder counts as synced when the sync filter takes files inside it
+    $synced    = @($dirs | Where-Object { Test-IsSynced "skills/$($_.Name)/SKILL.md" $filter })
+    $notSynced = @($dirs | Where-Object { -not (Test-IsSynced "skills/$($_.Name)/SKILL.md" $filter) })
+    Write-Host "Synced skills:"
+    if ($synced.Count -eq 0) { Write-Host "  (none)" }
+    for ($i = 0; $i -lt $synced.Count; $i++) { Write-Host "  [$($i + 1)] $($synced[$i].Name)" }
+    if ($notSynced.Count -gt 0) {
+        Write-Host "Not synced: $(($notSynced | ForEach-Object { $_.Name }) -join ', ')"
+    }
+    Write-Host ""
+
+    # Deleting is offered only when this machine, the repo and the remote all
+    # match the last sync, so the push carries the deletion and nothing else.
+    # The remote check compares heads directly, since a failed diff reads as
+    # "no changes"
+    $remoteHead = $null
+    if ($fetchOk) { try { $remoteHead = Get-RemoteHeadCommit $repoDir } catch { } }
+    $inSync = $fetchOk -and $localKnown -and $null -ne $remoteHead -and $remoteHead -eq $lastSync -and
+              $localChanged.Count -eq 0 -and $remoteChanged.Count -eq 0
+    if (-not $inSync) {
+        Write-Host "Deleting skills needs this machine fully in sync with the remote (no local or remote changes)."
+        Write-Host "Run .\claude-sync.ps1 to pull or push first, then try again."
+        exit 0
+    }
+    if ($synced.Count -eq 0) { exit 0 }
+
+    while ($true) {
+        $answer = "$(Read-Host "Delete which skill(s)? Number(s) like 2 or 1,3; Enter to quit")".Trim()
+        if ($answer -eq '') { Write-Host "No action taken."; exit 0 }
+        $picks = @($answer -split '[,\s]+' | Where-Object { $_ -ne '' })
+        $bad = @($picks | Where-Object { $_ -notmatch '^\d{1,4}$' -or [int]$_ -lt 1 -or [int]$_ -gt $synced.Count })
+        if ($bad.Count -eq 0) { break }
+        Write-Host "Please enter numbers from 1 to $($synced.Count)."
+    }
+    $chosen = @($picks | ForEach-Object { [int]$_ } | Sort-Object -Unique | ForEach-Object { $synced[$_ - 1] })
+    Write-Host ""
+    Write-Host "This deletes from this machine and the repo:"
+    foreach ($d in $chosen) { Write-Host "  $($d.Name)" }
+    Write-Host "Other machines remove them on their next pull. The repo history keeps a copy."
+    if (-not (Confirm-Prompt "Delete and push?")) { Write-Host "No action taken."; exit 0 }
+
+    foreach ($d in $chosen) {
+        if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            # A linked folder: remove the link only, never what it points to
+            [IO.Directory]::Delete($d.FullName)
+        } else {
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force
+        }
+        Write-Host "Deleted  : $($d.Name)"
+    }
+    try { & "$PSScriptRoot\claude-sync-push.ps1" } catch { Write-Host "Push failed: $_" }
+    if ((Load-SyncConfig).lastSyncCommit -eq $lastSync) {
+        Write-Host "The push did not complete; the deletion stays here and goes up with your next push."
+    }
+    exit 0
+}
 
 # ACTION PROMPTS
 
