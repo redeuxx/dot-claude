@@ -517,7 +517,8 @@ function Show-RemoteDiff {
     }
 }
 
-# Prints the remote (-) vs local (+) diff of one repo-relative file. The local
+# Prints the remote (-) vs local (+) diff of one repo-relative file, or with
+# $Base set to the last sync commit, what changed locally since then. The local
 # copy is placed in the repo working tree so .gitattributes normalization applies,
 # then the working tree is restored.
 function Show-ConflictDiff {
@@ -525,8 +526,10 @@ function Show-ConflictDiff {
         [Parameter(Mandatory)][string]$ClaudeDir,
         [Parameter(Mandatory)][string]$RepoDir,
         [Parameter(Mandatory)][string]$SyncDir,
-        [Parameter(Mandatory)][string]$RepoRel
+        [Parameter(Mandatory)][string]$RepoRel,
+        [string]$Base = 'FETCH_HEAD'
     )
+    $label = if ($Base -eq 'FETCH_HEAD') { '- remote, + local' } else { '- last sync, + local' }
     # Windows PowerShell 5.1 turns redirected native stderr into terminating
     # errors under Stop; expected git noise (e.g. checkout of an untracked path
     # during cleanup) must not abort the pull
@@ -542,21 +545,22 @@ function Show-ConflictDiff {
             New-Item -ItemType Directory -Force -Path (Split-Path $repoFull) | Out-Null
             Copy-Item -LiteralPath $localFull -Destination $repoFull -Force
             # Intent-to-add so a file that is new on both sides still shows in the diff
-            & git -C $RepoDir -c core.safecrlf=false add -N -- $RepoRel 2>&1 | Out-Null
+            # Literal pathspecs throughout: names can come from the remote, so no glob or :(magic)
+            & git --literal-pathspecs -C $RepoDir -c core.safecrlf=false add -N -- $RepoRel 2>&1 | Out-Null
         } elseif (Test-Path -LiteralPath $repoFull) {
             Remove-Item -LiteralPath $repoFull -Force
         }
         Write-Host ""
         Write-Ui "Diff of ${RepoRel}" Cyan -NoNewline
-        Write-Host " (- remote, + local):"
+        Write-Host " (${label}):"
         $tmp = [IO.Path]::GetTempFileName()
-        & git -C $RepoDir -c core.safecrlf=false --no-pager diff --no-color "--output=$tmp" FETCH_HEAD -- $RepoRel 2>&1 | Out-Host
+        & git --literal-pathspecs -C $RepoDir -c core.safecrlf=false --no-pager diff --no-color "--output=$tmp" $Base -- $RepoRel 2>&1 | Out-Host
         Write-DiffFile $tmp
     } finally {
         if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-        & git -C $RepoDir reset -q -- $RepoRel 2>&1 | Out-Null
-        & git -C $RepoDir checkout -- $RepoRel 2>&1 | Out-Null
-        & git -C $RepoDir clean -fq -- $RepoRel 2>&1 | Out-Null
+        & git --literal-pathspecs -C $RepoDir reset -q -- $RepoRel 2>&1 | Out-Null
+        & git --literal-pathspecs -C $RepoDir checkout -- $RepoRel 2>&1 | Out-Null
+        & git --literal-pathspecs -C $RepoDir clean -fq -- $RepoRel 2>&1 | Out-Null
         try { [Console]::OutputEncoding = $oldEncoding } catch { }
     }
 }

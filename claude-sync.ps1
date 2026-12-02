@@ -469,6 +469,7 @@ while ($true) {
     }
     if ($hasConflicts) { Write-Option D "Diff the conflicting files (- remote, + local)" }
     if ($remoteChanged.Count -gt 0) { Write-Option R "Diff the remote's changes (- last sync, + remote)" }
+    if ($localChanged.Count -gt 0) { Write-Option M "Diff the local changes (- last sync, + local)" }
     if ($anyChange) { Write-Option L "List the changed files" }
     Write-Option S "Skills: list them, delete when in sync"
     Write-Option P "Plugins: list them, uninstall, disable or enable when in sync"
@@ -496,6 +497,11 @@ while ($true) {
     }
     if ($choice -eq 'R' -and $remoteChanged.Count -gt 0) {
         Show-RemoteDiff $repoDir $lastSync $remoteChanged
+        Write-Host ""
+        continue
+    }
+    if ($choice -eq 'M' -and $localChanged.Count -gt 0) {
+        foreach ($f in $localChanged) { Show-ConflictDiff $claudeDir $repoDir $syncDir $f -Base $lastSync }
         Write-Host ""
         continue
     }

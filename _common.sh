@@ -563,24 +563,28 @@ confirm_prompt() {
     [[ "$response" =~ ^[Yy] ]]
 }
 
-# Prints the remote (-) vs local (+) diff of one repo-relative file to /dev/tty.
+# Prints the remote (-) vs local (+) diff of one repo-relative file to /dev/tty,
+# or with base set to the last sync commit, what changed locally since then.
 # The local copy is placed in the repo working tree so .gitattributes
 # normalization applies, then the working tree is restored.
+# Args: claude_dir repo_dir sync_dir repo_rel [base]
 show_conflict_diff() {
-    local claude_dir="$1" repo_dir="$2" sync_dir="$3" repo_rel="$4" claude_rel
+    local claude_dir="$1" repo_dir="$2" sync_dir="$3" repo_rel="$4" base="${5:-FETCH_HEAD}" claude_rel label
     claude_rel=$(to_claude_rel "$repo_rel" "$(get_subdir_prefix "$repo_dir" "$sync_dir")") || return 0
+    if [[ "$base" == FETCH_HEAD ]]; then label="- remote, + local"; else label="- last sync, + local"; fi
     (
-        trap 'git -C "$repo_dir" reset -q -- "$repo_rel" 2>/dev/null || true; git -C "$repo_dir" checkout -- "$repo_rel" 2>/dev/null || true; git -C "$repo_dir" clean -fq -- "$repo_rel" 2>/dev/null || true' EXIT
+        # Literal pathspecs throughout: names can come from the remote, so no glob or :(magic)
+        trap 'git --literal-pathspecs -C "$repo_dir" reset -q -- "$repo_rel" 2>/dev/null || true; git --literal-pathspecs -C "$repo_dir" checkout -- "$repo_rel" 2>/dev/null || true; git --literal-pathspecs -C "$repo_dir" clean -fq -- "$repo_rel" 2>/dev/null || true' EXIT
         if [[ -f "$claude_dir/$claude_rel" ]]; then
             mkdir -p "$(dirname "$repo_dir/$repo_rel")"
             cp "$claude_dir/$claude_rel" "$repo_dir/$repo_rel"
             # Intent-to-add so a file that is new on both sides still shows in the diff
-            git -C "$repo_dir" -c core.safecrlf=false add -N -- "$repo_rel" 2>/dev/null || true
+            git --literal-pathspecs -C "$repo_dir" -c core.safecrlf=false add -N -- "$repo_rel" 2>/dev/null || true
         else
             rm -f "$repo_dir/$repo_rel"
         fi
-        printf '\n%sDiff of %s%s (- remote, + local):\n' "$UI_BOLD$UI_CYAN" "$repo_rel" "$UI_RESET"
-        git -C "$repo_dir" -c core.safecrlf=false --no-pager diff --no-color FETCH_HEAD -- "$repo_rel" \
+        printf '\n%sDiff of %s%s (%s):\n' "$UI_BOLD$UI_CYAN" "$repo_rel" "$UI_RESET" "$label"
+        git --literal-pathspecs -C "$repo_dir" -c core.safecrlf=false --no-pager diff --no-color "$base" -- "$repo_rel" \
             | print_safe_diff || true
     ) >/dev/tty
 }
