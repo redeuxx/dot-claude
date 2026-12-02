@@ -574,21 +574,42 @@ show_conflict_diff() {
             rm -f "$repo_dir/$repo_rel"
         fi
         printf '\n%sDiff of %s%s (- remote, + local):\n' "$UI_BOLD$UI_CYAN" "$repo_rel" "$UI_RESET"
-        # File content is untrusted: control characters (C0, DEL, UTF-8 C1) become
-        # '?' so escape sequences cannot drive the terminal, then colour is added here
         git -C "$repo_dir" -c core.safecrlf=false --no-pager diff --no-color FETCH_HEAD -- "$repo_rel" \
-            | LC_ALL=C sed $'s/\r$//; s/[\001-\010\013-\037\177]/?/g; s/\302[\200-\237]/?/g' \
-            | awk -v e=$'\033' '
-                /^diff --git/ { h = 1 }
-                h && /^@@/    { h = 0 }
-                { c = "" }
-                h             { c = "1" }
-                !h && /^@@/   { c = "36" }
-                !h && /^-/    { c = "31" }
-                !h && /^\+/   { c = "32" }
-                c != ""       { print e "[" c "m" $0 e "[0m"; next }
-                { print }' || true
+            | print_safe_diff || true
     ) >/dev/tty
+}
+
+# Colours the diff on stdin. File content is untrusted: control characters
+# (C0, DEL, UTF-8 C1) become '?' so escape sequences cannot drive the
+# terminal, then colour is added here.
+print_safe_diff() {
+    LC_ALL=C sed $'s/\r$//; s/[\001-\010\013-\037\177]/?/g; s/\302[\200-\237]/?/g' \
+        | awk -v e=$'\033' '
+            /^diff --git/ { h = 1 }
+            h && /^@@/    { h = 0 }
+            { c = "" }
+            h             { c = "1" }
+            !h && /^@@/   { c = "36" }
+            !h && /^-/    { c = "31" }
+            !h && /^\+/   { c = "32" }
+            c != ""       { print e "[" c "m" $0 e "[0m"; next }
+            { print }'
+}
+
+# Prints what the remote changed since the last sync: the diff of base_commit
+# (- last sync) vs FETCH_HEAD (+ remote) for each repo-relative file.
+# Args: repo_dir base_commit repo_rel...
+show_remote_diff() {
+    local repo_dir="$1" base_commit="$2" f
+    shift 2
+    {
+        printf '\n%sRemote changes since the last sync%s (- last sync, + remote):\n' "$UI_BOLD$UI_CYAN" "$UI_RESET"
+        for f in "$@"; do
+            # Literal pathspecs: names come from the remote, so no glob or :(magic)
+            git --literal-pathspecs -C "$repo_dir" --no-pager diff --no-color "$base_commit" FETCH_HEAD -- "$f" \
+                | print_safe_diff || true
+        done
+    } >/dev/tty
 }
 
 # Three-way merges one conflicting repo-relative file (base = base_commit,

@@ -494,6 +494,7 @@ while true; do
         fi
     fi
     [[ "$has_conflicts" == true ]] && ui_option D "Diff the conflicting files (- remote, + local)"
+    [[ ${#remote_changed[@]} -gt 0 ]] && ui_option R "Diff the remote's changes (- last sync, + remote)"
     [[ "$any_change" == true ]] && ui_option L "List the changed files"
     ui_option S "Skills: list them, delete when in sync"
     ui_option P "Plugins: list them, uninstall, disable or enable when in sync"
@@ -522,6 +523,11 @@ while true; do
            fi ;;
         D) if [[ "$has_conflicts" == true ]]; then
                for f in "${conflicts[@]}"; do show_conflict_diff "$claude_dir" "$repo_dir" "$sync_dir" "$f"; done
+               echo ""
+               continue
+           fi ;;
+        R) if [[ ${#remote_changed[@]} -gt 0 ]]; then
+               show_remote_diff "$repo_dir" "$last_sync" "${remote_changed[@]}"
                echo ""
                continue
            fi ;;

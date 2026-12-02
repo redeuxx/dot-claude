@@ -70,13 +70,14 @@ What next?
   [2] Pull only (your local changes are kept for a later push)
   [3] Push only (overwrites the remote's changes made on other machines)
   [D] Diff the conflicting files (- remote, + local)
+  [R] Diff the remote's changes (- last sync, + remote)
   [L] List the changed files
   [S] Skills: list them, delete when in sync
   [P] Plugins: list them, uninstall, disable or enable when in sync
   [Q] Quit (default)
 ```
 
-Options that do not apply are left out, and the numbers never change meaning: [1] needs changes on both sides, [2] remote changes (files or shared plugins), [3] local changes, [D] conflicts, [L] any change. Pull and push are offered only when the remote can be reached. [D] and [L] show the menu again afterwards. On a machine that is not set up yet, it offers to run init.
+Options that do not apply are left out, and the numbers never change meaning: [1] needs changes on both sides, [2] remote changes (files or shared plugins), [3] local changes, [D] conflicts, [R] remote file changes, [L] any change. Pull and push are offered only when the remote can be reached. [D], [R] and [L] show the menu again afterwards. On a machine that is not set up yet, it offers to run init.
 
 By default the status shows counts with a short summary that names changed skills and other files, for example `Local  : 3 file(s) changed (skills: fastapi, react-expert; CLAUDE.md)`. Pass `-Verbose` / `--verbose` to list each changed file, or choose [L].
 

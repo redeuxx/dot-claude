@@ -459,6 +459,56 @@ function Confirm-Prompt {
     return $response -match '^[Yy]'
 }
 
+# Prints a diff git wrote to $Path, coloured. File content is untrusted:
+# control characters become '?' so escape sequences cannot drive the terminal.
+# The diff goes through a file because PowerShell splits native output on a
+# lone CR, which would let content forge diff lines. Write-Host keeps the
+# output out of the caller's return value and supplies the colour.
+function Write-DiffFile {
+    param([Parameter(Mandatory)][string]$Path)
+    $text = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false)) -replace '\r\n', "`n"
+    $header = $false
+    foreach ($raw in ($text.TrimEnd("`n") -split "`n")) {
+        if ($raw -eq '') { continue }
+        $line = $raw -replace '[\x00-\x08\x0B-\x1F\x7F-\x9F]', '?'
+        if ($line.StartsWith('diff --git')) { $header = $true }
+        if ($header -and $line.StartsWith('@@')) { $header = $false }
+        $color = if ($header) { $null }
+                 elseif ($line.StartsWith('@@')) { 'Cyan' }
+                 elseif ($line.StartsWith('-')) { 'Red' }
+                 elseif ($line.StartsWith('+')) { 'Green' }
+        if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
+    }
+}
+
+# Prints what the remote changed since the last sync: the diff of $BaseCommit
+# (- last sync) vs FETCH_HEAD (+ remote) for each repo-relative file.
+function Show-RemoteDiff {
+    param(
+        [Parameter(Mandatory)][string]$RepoDir,
+        [Parameter(Mandatory)][string]$BaseCommit,
+        [Parameter(Mandatory)][string[]]$RepoRels
+    )
+    $ErrorActionPreference = 'Continue'
+    $oldEncoding = [Console]::OutputEncoding
+    $tmp = $null
+    try {
+        try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
+        Write-Host ""
+        Write-Ui "Remote changes since the last sync" Cyan -NoNewline
+        Write-Host " (- last sync, + remote):"
+        $tmp = [IO.Path]::GetTempFileName()
+        foreach ($rel in $RepoRels) {
+            # Literal pathspecs: names come from the remote, so no glob or :(magic)
+            & git --literal-pathspecs -C $RepoDir --no-pager diff --no-color "--output=$tmp" $BaseCommit FETCH_HEAD -- $rel 2>&1 | Out-Host
+            Write-DiffFile $tmp
+        }
+    } finally {
+        if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        try { [Console]::OutputEncoding = $oldEncoding } catch { }
+    }
+}
+
 # Prints the remote (-) vs local (+) diff of one repo-relative file. The local
 # copy is placed in the repo working tree so .gitattributes normalization applies,
 # then the working tree is restored.
@@ -491,26 +541,9 @@ function Show-ConflictDiff {
         Write-Host ""
         Write-Ui "Diff of ${RepoRel}" Cyan -NoNewline
         Write-Host " (- remote, + local):"
-        # File content is untrusted: control characters become '?' so escape
-        # sequences cannot drive the terminal. The diff goes through a file
-        # because PowerShell splits native output on a lone CR, which would let
-        # content forge diff lines. Write-Host keeps the output out of the
-        # caller's return value and supplies the colour
         $tmp = [IO.Path]::GetTempFileName()
         & git -C $RepoDir -c core.safecrlf=false --no-pager diff --no-color "--output=$tmp" FETCH_HEAD -- $RepoRel 2>&1 | Out-Host
-        $text = [IO.File]::ReadAllText($tmp, [Text.UTF8Encoding]::new($false)) -replace '\r\n', "`n"
-        $header = $false
-        foreach ($raw in ($text.TrimEnd("`n") -split "`n")) {
-            if ($raw -eq '') { continue }
-            $line = $raw -replace '[\x00-\x08\x0B-\x1F\x7F-\x9F]', '?'
-            if ($line.StartsWith('diff --git')) { $header = $true }
-            if ($header -and $line.StartsWith('@@')) { $header = $false }
-            $color = if ($header) { $null }
-                     elseif ($line.StartsWith('@@')) { 'Cyan' }
-                     elseif ($line.StartsWith('-')) { 'Red' }
-                     elseif ($line.StartsWith('+')) { 'Green' }
-            if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
-        }
+        Write-DiffFile $tmp
     } finally {
         if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         & git -C $RepoDir reset -q -- $RepoRel 2>&1 | Out-Null
