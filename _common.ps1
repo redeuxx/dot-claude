@@ -332,11 +332,19 @@ function Get-LocalChangedFiles {
         # Also detect files deleted locally (present in repo at CommitHash but not in .claude)
         $atCommit = & $git -C $RepoDir ls-tree -r --name-only $CommitHash
         if ($LASTEXITCODE -eq 0) {
-            foreach ($repoRel in ($atCommit -split "`n" | Where-Object { $_ -ne '' })) {
+            $atCommit = @($atCommit -split "`n" | Where-Object { $_ -ne '' })
+            # Gone locally and absent at CommitHash: unchanged since the last sync,
+            # only left in the work tree by a newer HEAD (e.g. a push that failed)
+            $inCommit = [Collections.Generic.HashSet[string]]::new([string[]]$atCommit, [StringComparer]::Ordinal)
+            $changed = @($changed | Where-Object {
+                $claudeRel = ConvertTo-ClaudeRelPath $_ $subdirPrefix
+                $inCommit.Contains($_) -or (Test-Path -LiteralPath (Join-Path $ClaudeDir ($claudeRel.Replace('/', '\'))))
+            })
+            foreach ($repoRel in $atCommit) {
                 $claudeRel = ConvertTo-ClaudeRelPath $repoRel $subdirPrefix
                 if ($null -eq $claudeRel -or -not (Test-IsSynced $claudeRel $Filter)) { continue }
                 $localFull = Join-Path $ClaudeDir ($claudeRel.Replace('/', '\'))
-                if (-not (Test-Path $localFull)) {
+                if (-not (Test-Path -LiteralPath $localFull)) {
                     if ($changed -notcontains $repoRel) {
                         $changed += $repoRel
                     }

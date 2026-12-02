@@ -334,14 +334,20 @@ get_local_changed_files() {
         diff_out=$(git -C "$repo_dir" diff --name-only "$commit_hash" 2>/dev/null) || exit 1
         local untracked_out
         untracked_out=$(git -C "$repo_dir" ls-files --others --exclude-standard 2>/dev/null) || true
+        local at_commit_out at_commit_ok=true
+        at_commit_out=$(git -C "$repo_dir" ls-tree -r --name-only "$commit_hash" 2>/dev/null) || at_commit_ok=false
+        local repo_rel claude_rel
         while IFS= read -r line; do
+            # Gone locally and absent at commit_hash: unchanged since the last
+            # sync, only left in the work tree by a newer HEAD (e.g. a push that failed)
+            if [[ "$at_commit_ok" == true ]] && claude_rel=$(to_claude_rel "$line" "$subdir_prefix") &&
+               [[ ! -f "$claude_dir/$claude_rel" ]] && ! grep -Fxq -- "$line" <<< "$at_commit_out"; then
+                continue
+            fi
             changed+=("$line")
         done < <(printf '%s\n%s\n' "$diff_out" "$untracked_out" | filter_synced_repo_paths "$subdir_prefix")
 
         # Also detect files deleted locally (present at commit but missing in .claude).
-        local at_commit_out
-        at_commit_out=$(git -C "$repo_dir" ls-tree -r --name-only "$commit_hash" 2>/dev/null) || true
-        local repo_rel claude_rel
         while IFS= read -r repo_rel; do
             [[ -z "$repo_rel" ]] && continue
             claude_rel=$(to_claude_rel "$repo_rel" "$subdir_prefix") || continue
