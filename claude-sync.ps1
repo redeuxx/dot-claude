@@ -190,7 +190,8 @@ if ($null -ne $remotePluginsText) {
         $parsed = if ($remotePluginsText.Trim().StartsWith('{')) { $remotePluginsText | ConvertFrom-Json } else { $null }
         $remotePlugins = ConvertTo-PluginList $parsed
         $localPlugins = Get-LocalPlugins $claudeDir
-        $pluginDiffs = Get-PluginDifferences $remotePlugins $localPlugins $config
+        $localOnly = Get-LocalOnlyMarketplaces (Get-LocalMarketplaces $claudeDir)
+        $pluginDiffs = Get-PluginDifferences $remotePlugins $localPlugins $config $localOnly
         $pluginAsk  = @($pluginDiffs | Where-Object { $_.Kind -eq 'ask' })
         $pluginPush = @($pluginDiffs | Where-Object { $_.Kind -eq 'push' })
         $pluginKnown = $true

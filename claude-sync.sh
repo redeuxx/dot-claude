@@ -181,7 +181,8 @@ if ! remote_plugins=$(git -C "$repo_dir" show "$plugin_ref:$(get_subdir_prefix "
     ui_field "Plugins" "no shared plugin list yet (the next push creates it)" "$UI_YELLOW"
 elif ! plugin_remote=$( (grep -q '[^[:space:]]' <<< "$remote_plugins" && printf '%s' "$remote_plugins" || echo '{}') | normalize_plugin_list 2>/dev/null) ||
     ! plugin_local=$(get_local_plugins "$claude_dir" 2>/dev/null) ||
-    ! plugin_diffs=$(get_plugin_differences "$plugin_remote" "$plugin_local" "$config" 2>/dev/null); then
+    ! plugin_local_only=$(get_local_only_marketplaces "$claude_dir" 2>/dev/null) ||
+    ! plugin_diffs=$(get_plugin_differences "$plugin_remote" "$plugin_local" "$config" "$plugin_local_only" 2>/dev/null); then
     ui_field "Plugins" "could not compare, the shared plugin list or local plugin files are not valid JSON" "$UI_RED"
 else
     plugin_ask=() plugin_push=() plugin_known=true

@@ -779,6 +779,38 @@ function Test-PluginStateEqual {
     return ($A -is [bool] -and $B -is [bool] -and $A -eq $B)
 }
 
+# A marketplace source another machine can add: a GitHub repo or a git/https
+# URL. Anything else (a local directory or file) exists on one machine only.
+function Test-ShareableSource {
+    param([AllowNull()]$Source)
+    if ($Source -isnot [PSCustomObject] -or $Source.source -isnot [string]) { return $false }
+    $arg = $null
+    if ($Source.source -ceq 'github') { $arg = $Source.repo }
+    elseif ($Source.source -ceq 'git' -or $Source.source -ceq 'url') { $arg = $Source.url }
+    return ($arg -is [string] -and ($arg -cmatch $script:GithubRepoRe -or $arg -cmatch $script:GitUrlRe))
+}
+
+# Names of the marketplaces in Markets whose source is not shareable.
+function Get-LocalOnlyMarketplaces {
+    param([Parameter(Mandatory)][hashtable]$Markets)
+    return , [string[]]@($Markets.Keys | Where-Object { -not (Test-ShareableSource $Markets[$_]) })
+}
+
+# True when the plugin id comes from one of the LocalOnly marketplaces.
+function Test-LocalOnlyPlugin {
+    param([Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$LocalOnly)
+    return ($LocalOnly -ccontains $Id.Substring($Id.IndexOf('@') + 1))
+}
+
+# Drops from Plugins every id from one of the LocalOnly marketplaces, so
+# plugins from local marketplaces stay on their machine.
+function Remove-LocalOnlyPlugins {
+    param([Parameter(Mandatory)][hashtable]$Plugins, [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$LocalOnly)
+    foreach ($id in @($Plugins.Keys)) {
+        if (Test-LocalOnlyPlugin $id $LocalOnly) { $Plugins.Remove($id) }
+    }
+}
+
 function Get-SortedIds {
     param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Tables)
     $set = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
@@ -786,7 +818,8 @@ function Get-SortedIds {
     return , @($set)
 }
 
-# This machine's user-scope plugins as id -> $true (enabled) / $false (disabled).
+# This machine's user-scope plugins as id -> $true (enabled) / $false (disabled),
+# leaving out plugins from local marketplaces, which are never synced.
 function Get-LocalPlugins {
     param([Parameter(Mandatory)][string]$ClaudeDir)
     $inst = Read-JsonFile (Join-Path $ClaudeDir 'plugins\installed_plugins.json')
@@ -800,6 +833,7 @@ function Get-LocalPlugins {
             }
         }
     }
+    Remove-LocalOnlyPlugins $result (Get-LocalOnlyMarketplaces (Get-LocalMarketplaces $ClaudeDir))
     return , $result
 }
 
@@ -816,7 +850,8 @@ function Get-LocalMarketplaces {
     return , $result
 }
 
-# Keeps only well-formed entries of a parsed plugins.json.
+# Keeps only well-formed entries of a parsed plugins.json. Local marketplaces
+# (from a list an older version pushed) and their plugins are dropped.
 function ConvertTo-PluginList {
     param([AllowNull()]$Object)
     $plugins = New-OrdinalTable
@@ -833,6 +868,9 @@ function ConvertTo-PluginList {
             }
         }
     }
+    $localOnly = Get-LocalOnlyMarketplaces $markets
+    Remove-LocalOnlyPlugins $plugins $localOnly
+    foreach ($m in $localOnly) { $markets.Remove($m) }
     return @{ Plugins = $plugins; Marketplaces = $markets }
 }
 
@@ -888,13 +926,18 @@ function Get-EffectiveBaseline {
     return , $base
 }
 
-# Reads the shared list and this machine's plugins. Warns and returns $null
-# when either is not valid JSON, so callers skip the plugin step instead of
+# Reads the shared list, this machine's plugins, and the names of its local
+# marketplaces (LocalOnly). Warns and returns $null
+# when any of them is not valid JSON, so callers skip the plugin step instead of
 # aborting the sync or writing a broken list.
 function Get-PluginState {
     param([Parameter(Mandatory)][string]$ClaudeDir, [Parameter(Mandatory)][string]$SyncDir)
     try {
-        return @{ Remote = (Read-RepoPluginList $SyncDir); Local = (Get-LocalPlugins $ClaudeDir) }
+        return @{
+            Remote    = (Read-RepoPluginList $SyncDir)
+            Local     = (Get-LocalPlugins $ClaudeDir)
+            LocalOnly = (Get-LocalOnlyMarketplaces (Get-LocalMarketplaces $ClaudeDir))
+        }
     } catch {
         Write-Warning "Plugin sync skipped, $(Join-Path $SyncDir $script:PluginsFile) or this machine's plugin files could not be read: $_"
         return $null
@@ -904,20 +947,22 @@ function Get-PluginState {
 # One entry per plugin whose state here differs from the remote list. Kind is
 # 'push' when only this machine changed it since the baseline (the next push
 # sends it), 'ask' otherwise. Ignored ids are skipped, and so are plugins that
-# are off on both sides (disabled on one, not installed on the other).
+# are off on both sides (disabled on one, not installed on the other), and
+# plugins from a marketplace that is local on this machine (LocalOnly).
 # Without a baseline (first plugin sync on this machine) every difference is 'ask'.
 function Get-PluginDifferences {
     param(
         [Parameter(Mandatory)][hashtable]$Remote,
         [Parameter(Mandatory)][hashtable]$LocalPlugins,
-        [Parameter(Mandatory)][PSCustomObject]$Config
+        [Parameter(Mandatory)][PSCustomObject]$Config,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$LocalOnly
     )
     $ignore  = Get-PluginIgnore $Config
     $hasBase = $Config.PSObject.Properties.Name -contains 'pluginBaseline'
     $base    = Get-EffectiveBaseline $Config $LocalPlugins $Remote
     $diffs = [System.Collections.Generic.List[object]]::new()
     foreach ($id in (Get-SortedIds @($Remote.Plugins, $LocalPlugins))) {
-        if ($id -cnotmatch $script:PluginIdRe -or $ignore -ccontains $id) { continue }
+        if ($id -cnotmatch $script:PluginIdRe -or $ignore -ccontains $id -or (Test-LocalOnlyPlugin $id $LocalOnly)) { continue }
         $rv = $Remote.Plugins[$id]
         $lv = $LocalPlugins[$id]
         if (Test-PluginStateEqual $rv $lv) { continue }
@@ -930,7 +975,9 @@ function Get-PluginDifferences {
 }
 
 # The plugin list a push writes: the remote list with this machine's changes
-# since the baseline applied, plus the marketplaces those plugins need.
+# since the baseline applied, plus the marketplaces those plugins need. Shared
+# entries from a marketplace that is local here are left as they are, and
+# local marketplaces are never added.
 function Build-PushedPluginList {
     param(
         [Parameter(Mandatory)][hashtable]$Remote,
@@ -942,14 +989,16 @@ function Build-PushedPluginList {
     $ignore = Get-PluginIgnore $Config
     $plugins = New-OrdinalTable
     foreach ($k in $Remote.Plugins.Keys) { $plugins[$k] = $Remote.Plugins[$k] }
+    $localOnly = Get-LocalOnlyMarketplaces $LocalMarketplaces
     foreach ($id in (Get-SortedIds @($LocalPlugins, $base))) {
-        if ($id -cnotmatch $script:PluginIdRe -or $ignore -ccontains $id) { continue }
+        if ($id -cnotmatch $script:PluginIdRe -or $ignore -ccontains $id -or (Test-LocalOnlyPlugin $id $localOnly)) { continue }
         if (Test-PluginStateEqual $LocalPlugins[$id] $base[$id]) { continue }
         if ($null -eq $LocalPlugins[$id]) { $plugins.Remove($id) } else { $plugins[$id] = $LocalPlugins[$id] }
     }
     $markets = New-OrdinalTable
     foreach ($src in @($LocalMarketplaces, $Remote.Marketplaces)) {
         foreach ($m in $src.Keys) {
+            if (-not (Test-ShareableSource $src[$m])) { continue }
             $used = @($plugins.Keys | Where-Object { $_.EndsWith("@$m", [StringComparison]::Ordinal) }).Count -gt 0
             if ($used) { $markets[$m] = $src[$m] }
         }
@@ -1136,7 +1185,7 @@ function Sync-PluginsAfterPull {
     if ($null -eq $state) { return }
     $config = Load-SyncConfig
     $remote = $state.Remote
-    $diffs  = Get-PluginDifferences $remote $state.Local $config
+    $diffs  = Get-PluginDifferences $remote $state.Local $config $state.LocalOnly
     $pending = @($diffs | Where-Object { $_.Kind -eq 'push' })
     $ask     = @($diffs | Where-Object { $_.Kind -eq 'ask' })
 

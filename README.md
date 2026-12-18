@@ -231,6 +231,7 @@ cloudflare@claude-plugins-official (shared: enabled, here: not installed)
 - When several plugins need the same kind of answer, you are offered to reuse your answer for the rest.
 - Before installing from a marketplace this machine does not know, pull shows its source and asks first, since its plugins can run code on this machine. Only GitHub `owner/repo`, `https://` and `git@` sources are accepted.
 - A plugin that is off on both sides (disabled in the shared list and not installed here, or the other way round) is not asked about.
+- Plugins from a local marketplace (a `directory` or `file` source, or anything but a GitHub repo, `https://`, or `git@` URL) are never synced: other machines could not install them. They are left out of push, pull, status, and the plugins menu, and any already in the shared list are ignored.
 - Changes you made here and have not pushed yet are listed, not asked about.
 
 Without a terminal (e.g. a scheduled pull), or without `claude` on PATH, pull lists the differences and changes nothing. `claude-sync` shows the plugin differences too. Changes take effect in new Claude Code sessions.

@@ -798,6 +798,9 @@ GITHUB_REPO_RE='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
 # Printable ASCII only (matched under LC_ALL=C), so a source shown in the
 # confirm prompt cannot carry escape sequences or invisible Unicode.
 GIT_URL_RE='^(https://|git@)[!-~]+$'
+# The same two for jq
+GITHUB_REPO_JQ_RE='\A[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+\z'
+GIT_URL_JQ_RE='\A(https://|git@)[!-~]+\z'
 
 # Shared jq helpers. one: input read with -s must be exactly one JSON value
 # (several concatenated documents are an error, not a list).
@@ -815,6 +818,16 @@ def baseline($cfg; $local; $remote):
     then ($cfg.pluginBaseline | obj | with_entries(select(.value | type == "boolean")))
     else ($local | with_entries(select(.key as $k | $remote.plugins | has($k)))) end;
 def off: . == [false, null] or . == [null, false];
+# shareable: a marketplace source another machine can add (a GitHub repo or a
+# git/https URL); a local directory or file exists on one machine only.
+# shared($mk): drops plugins whose marketplace in $mk is not shareable.
+def shareable($gh; $git): type == "object" and (
+    if .source == "github" then .repo elif .source == "git" or .source == "url" then .url else null end
+    | type == "string" and (test($gh) or test($git)));
+def shared($mk; $gh; $git): with_entries(select(
+    (.key | sub("^[^@]*@"; "")) as $m | ($mk | has($m) | not) or ($mk[$m] | shareable($gh; $git))));
+# localonly($lo): the plugin id comes from one of the marketplaces named in $lo.
+def localonly($lo): sub("^[^@]*@"; "") as $m | any($lo[]; . == $m);
 '
 
 # Prints the file, or {} when it is missing or blank.
@@ -822,17 +835,21 @@ _read_json_or_empty() {
     if [[ -f "$1" ]] && grep -q '[^[:space:]]' "$1"; then cat "$1"; else echo '{}'; fi
 }
 
-# Prints this machine's user-scope plugins as {"id": true|false}.
+# Prints this machine's user-scope plugins as {"id": true|false}, leaving out
+# plugins from local marketplaces, which are never synced.
 get_local_plugins() {
-    local claude_dir="$1" inst set
+    local claude_dir="$1" inst set mk
     inst=$(_read_json_or_empty "$claude_dir/plugins/installed_plugins.json")
     set=$(_read_json_or_empty "$claude_dir/settings.json")
-    jq -n -S --argjson inst "$inst" --argjson set "$set" "$PLUGIN_JQ_DEFS"'
+    mk=$(get_local_marketplaces "$claude_dir") || return 1
+    jq -n -S --argjson inst "$inst" --argjson set "$set" --argjson mk "$mk" \
+        --arg gh "$GITHUB_REPO_JQ_RE" --arg git "$GIT_URL_JQ_RE" "$PLUGIN_JQ_DEFS"'
         ($set | obj | .enabledPlugins | obj) as $en
         | $inst | obj | .plugins | obj
         | with_entries(
             select(.value | type == "array" and any(.[]; type == "object" and .scope == "user"))
-            | .value = ($en[.key] == true))'
+            | .value = ($en[.key] == true))
+        | shared($mk; $gh; $git)'
 }
 
 # Prints this machine's known marketplaces as {"name": <source>}.
@@ -843,10 +860,14 @@ get_local_marketplaces() {
 }
 
 # Reads plugins.json text on stdin, prints it keeping only well-formed entries.
+# Local marketplaces (from a list an older version pushed) and their plugins
+# are dropped.
 normalize_plugin_list() {
-    jq -s -S --arg re "$PLUGIN_ID_RE" "$PLUGIN_JQ_DEFS"'one | obj | {
-        plugins: (.plugins | obj | with_entries(select((.key | test($re)) and (.value | type == "boolean")))),
-        marketplaces: (.marketplaces | obj | with_entries(select(.value | type == "object")))
+    jq -s -S --arg re "$PLUGIN_ID_RE" --arg gh "$GITHUB_REPO_JQ_RE" --arg git "$GIT_URL_JQ_RE" "$PLUGIN_JQ_DEFS"'
+        one | obj | (.marketplaces | obj | with_entries(select(.value | type == "object"))) as $mk | {
+        plugins: (.plugins | obj | with_entries(select((.key | test($re)) and (.value | type == "boolean")))
+            | shared($mk; $gh; $git)),
+        marketplaces: ($mk | with_entries(select(.value | shareable($gh; $git))))
     }'
 }
 
@@ -854,13 +875,20 @@ read_repo_plugin_list() {
     _read_json_or_empty "$1/$PLUGINS_FILE" | normalize_plugin_list
 }
 
-# Sets globals _CS_REMOTE_PLUGINS and _CS_LOCAL_PLUGINS. Returns 1, with a
-# warning, when either cannot be read (e.g. invalid JSON), so callers skip the
-# plugin step instead of aborting the sync or writing a broken list.
+# Prints the names of this machine's local marketplaces as a JSON array.
+get_local_only_marketplaces() {
+    get_local_marketplaces "$1" | jq -c --arg gh "$GITHUB_REPO_JQ_RE" --arg git "$GIT_URL_JQ_RE" "$PLUGIN_JQ_DEFS"'
+        with_entries(select(.value | shareable($gh; $git) | not)) | keys'
+}
+
+# Sets globals _CS_REMOTE_PLUGINS, _CS_LOCAL_PLUGINS, and _CS_LOCAL_ONLY. Returns
+# 1, with a warning, when any cannot be read (e.g. invalid JSON), so callers
+# skip the plugin step instead of aborting the sync or writing a broken list.
 _load_plugin_state() {
     local claude_dir="$1" sync_dir="$2"
     if _CS_REMOTE_PLUGINS=$(read_repo_plugin_list "$sync_dir" 2>/dev/null) &&
-        _CS_LOCAL_PLUGINS=$(get_local_plugins "$claude_dir" 2>/dev/null); then
+        _CS_LOCAL_PLUGINS=$(get_local_plugins "$claude_dir" 2>/dev/null) &&
+        _CS_LOCAL_ONLY=$(get_local_only_marketplaces "$claude_dir" 2>/dev/null); then
         return 0
     fi
     ui_warn_err "Warning: plugin sync skipped, $sync_dir/$PLUGINS_FILE or this machine's plugin files are not valid JSON."
@@ -871,15 +899,17 @@ _load_plugin_state() {
 # differs from the remote list (states: true, false, null). kind is "push" when
 # only this machine changed it since the baseline (the next push sends it),
 # "ask" otherwise. Ignored ids are skipped, and so are plugins that are off on
-# both sides (disabled on one, not installed on the other). Without a
-# baseline (first plugin sync on this machine) every difference is "ask".
+# both sides (disabled on one, not installed on the other), and plugins from
+# a marketplace that is local on this machine (local_only, a JSON array of
+# names). Without a baseline (first plugin sync on this machine) every
+# difference is "ask".
 get_plugin_differences() {
-    local remote="$1" local_plugins="$2" config="$3"
-    jq -nr --arg re "$PLUGIN_ID_RE" --argjson remote "$remote" \
+    local remote="$1" local_plugins="$2" config="$3" local_only="$4"
+    jq -nr --arg re "$PLUGIN_ID_RE" --argjson remote "$remote" --argjson lo "$local_only" \
         --argjson local "$local_plugins" --argjson cfg "$config" "$PLUGIN_JQ_DEFS"'
         ignored($cfg) as $ign | ($cfg | has("pluginBaseline")) as $hasBase
         | baseline($cfg; $local; $remote) as $base | $remote.plugins as $rp
-        | ($rp + $local) | keys[] | select(test($re) and (IN($ign[]) | not))
+        | ($rp + $local) | keys[] | select(test($re) and (IN($ign[]) | not) and (localonly($lo) | not))
         | [., $rp[.], $local[.], $base[.]] | select(.[1] != .[2] and (.[1:3] | off | not))
         | [(if $hasBase and .[1] == .[3] then "push" else "ask" end)] + .[0:3]
         | map(tostring) | join("\t")'
@@ -887,19 +917,24 @@ get_plugin_differences() {
 
 # Prints the plugins.json a push writes: the remote list with this machine's
 # changes since the baseline applied, plus the marketplaces those plugins need.
+# Shared entries from a marketplace that is local here are left as they are,
+# and local marketplaces are never added.
 build_pushed_plugin_list() {
     local remote="$1" local_plugins="$2" marketplaces="$3" config="$4"
     jq -n -S --arg re "$PLUGIN_ID_RE" --argjson remote "$remote" \
+        --arg gh "$GITHUB_REPO_JQ_RE" --arg git "$GIT_URL_JQ_RE" \
         --argjson local "$local_plugins" --argjson mk "$marketplaces" --argjson cfg "$config" "$PLUGIN_JQ_DEFS"'
         baseline($cfg; $local; $remote) as $base | ignored($cfg) as $ign
-        | reduce (($local + $base) | keys[] | select(test($re) and (IN($ign[]) | not))) as $id
+        | ($mk | with_entries(select(.value | shareable($gh; $git)))) as $smk
+        | ($mk | keys - ($smk | keys)) as $lo
+        | reduce (($local + $base) | keys[] | select(test($re) and (IN($ign[]) | not) and (localonly($lo) | not))) as $id
             ($remote.plugins;
              if $local[$id] == $base[$id] then .
              elif $local[$id] == null then del(.[$id])
              else .[$id] = $local[$id] end)
         | . as $p
         | {plugins: $p,
-           marketplaces: (($mk + $remote.marketplaces)
+           marketplaces: (($smk + $remote.marketplaces)
                | with_entries(select(.key as $m | $p | keys | any(endswith("@" + $m)))))}'
 }
 
@@ -998,7 +1033,7 @@ sync_plugins_after_pull() {
     config=$(load_sync_config)
     remote="$_CS_REMOTE_PLUGINS"
     local_plugins="$_CS_LOCAL_PLUGINS"
-    diffs=$(get_plugin_differences "$remote" "$local_plugins" "$config")
+    diffs=$(get_plugin_differences "$remote" "$local_plugins" "$config" "$_CS_LOCAL_ONLY")
 
     local -a ask=() pending=()
     while IFS= read -r line; do
