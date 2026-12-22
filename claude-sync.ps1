@@ -48,8 +48,12 @@ Set-StrictMode -Off
 # Once per run: the menu starts pull and push as child runs of this script,
 # which see this variable through PowerShell's scope chain
 if (-not $ClaudeSyncNoticeShown) {
-    Show-ScriptUpdateNotice $PSScriptRoot
     $ClaudeSyncNoticeShown = $true
+    if (Update-SyncScripts $PSScriptRoot) {
+        # Run the new version with the same switches
+        & "$PSScriptRoot\claude-sync.ps1" @PSBoundParameters
+        exit $LASTEXITCODE
+    }
 }
 
 # SINGLE ACTIONS
@@ -521,3 +525,5 @@ while ($true) {
     Write-Warn "Please choose one of the listed options."
     Write-Host ""
 }
+# Explicit, so a restarted run never reports a leftover git exit code
+exit 0

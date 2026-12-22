@@ -242,14 +242,13 @@ If `plugins.json` or this machine's plugin files are not valid JSON, the plugin 
 
 ## Script Updates
 
-When the scripts themselves are a git clone, every script first fetches that clone and tells you if newer versions exist upstream:
+When the scripts themselves are a git clone, `claude-sync` first fetches that clone. If newer versions exist upstream, it fast-forwards to them and restarts with the same options, including for direct runs such as a scheduled pull:
 
 ```
-Script updates available: 2 new commit(s) upstream. To update, run:
-  git -C "/path/to/dot-claude" pull --ff-only
+Scripts updated (2 new commit(s)). Restarting...
 ```
 
-Nothing is updated automatically. The check is skipped silently when offline, when the scripts are not a git clone, or when the branch has no upstream.
+This runs whatever is on the branch's upstream, so only track a remote you trust. If the clone has local commits, or local edits that the update would overwrite, nothing is changed and you are told to update by hand. The check is skipped silently when offline, when the scripts are not a git clone, or when the branch has no upstream.
 
 ## Typical Workflow
 

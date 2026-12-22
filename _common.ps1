@@ -673,20 +673,22 @@ function Resolve-ConflictFiles {
 
 # SCRIPT UPDATE CHECK
 
-# Tells the user when the scripts' own git checkout is behind its upstream.
-# Notify only, never auto-update. Silent when git is missing, the scripts are
-# not a git checkout, there is no upstream, or the fetch fails or takes over
-# 5 seconds (offline, dropped packets), so it can never block a sync.
-function Show-ScriptUpdateNotice {
+# Fast-forwards the scripts' own git checkout when it is behind its upstream.
+# Returns $true when it was updated, so the caller restarts. Only tells the user
+# when it cannot fast-forward (local commits, or local edits in the way). Silent
+# when git is missing, the scripts are not a git checkout, there is no upstream,
+# or the fetch fails or takes over 5 seconds (offline, dropped packets), so it
+# can never block a sync.
+function Update-SyncScripts {
     param([Parameter(Mandatory)][string]$ScriptDir)
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return $false }
     $names = 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_SSH_COMMAND'
     $saved = @{}
     foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
     try {
         # Only check a checkout that actually tracks these scripts
         & git -C $ScriptDir ls-files --error-unmatch _common.ps1 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { return }
+        if ($LASTEXITCODE -ne 0) { return $false }
         # Never prompt for credentials, passphrases or host keys just for an update check
         $env:GIT_TERMINAL_PROMPT = '0'
         $env:GCM_INTERACTIVE     = 'never'
@@ -700,24 +702,41 @@ function Show-ScriptUpdateNotice {
         $null = $p.Handle  # 5.1 needs the handle cached to read ExitCode later
         if (-not $p.WaitForExit(5000)) {
             try { $p.Kill() } catch { }
-            return
+            return $false
         }
-        if ($p.ExitCode -ne 0) { return }
+        if ($p.ExitCode -ne 0) { return $false }
         $counts = (& git -C $ScriptDir rev-list --left-right --count 'HEAD...@{upstream}' 2>&1 | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or $counts -notmatch '^(\d+)\s+(\d+)$') { return }
+        if ($LASTEXITCODE -ne 0 -or $counts -notmatch '^(\d+)\s+(\d+)$') { return $false }
         $ahead  = [int]$Matches[1]
         $behind = [int]$Matches[2]
-        if ($behind -eq 0) { return }
+        if ($behind -eq 0) { return $false }
         if ($ahead -gt 0) {
             Write-Warn "Script updates available: $behind new commit(s) upstream, but your checkout also has $ahead local commit(s)."
             Write-Host "  Merge or rebase in `"$ScriptDir`" to update."
         } else {
-            Write-Warn "Script updates available: $behind new commit(s) upstream. To update, run:"
+            # 5.1 turns redirected stderr into an error, which Stop would throw
+            $ErrorActionPreference = 'Continue'
+            $edits = & git -C $ScriptDir status --porcelain --untracked-files=no 2>$null
+            $clean = $LASTEXITCODE -eq 0 -and -not $edits
+            # status hides edits to assume-unchanged files (lowercase in ls-files -v)
+            $tracked = @(& git -C $ScriptDir ls-files -v -- ':/' 2>$null)
+            if ($LASTEXITCODE -ne 0 -or ($tracked -cmatch '^[a-z]')) { $clean = $false }
+            & git -C $ScriptDir merge --ff-only --quiet '@{upstream}' 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Note "Scripts updated ($behind new commit(s)). Restarting..."
+                Write-Host ""
+                return $true
+            }
+            # A file locked by another program can stop git halfway: put the old
+            # versions back, but never over the user's own edits
+            if ($clean) { & git -C $ScriptDir checkout --quiet -- ':/' 2>&1 | Out-Null }
+            Write-Warn "Script updates available: $behind new commit(s) upstream, but updating failed. To see why, run:"
             Write-Host "  git -C `"$ScriptDir`" pull --ff-only"
         }
         Write-Host ""
+        return $false
     } catch {
-        return
+        return $false
     } finally {
         # Newer PowerShell versions set an empty variable when given $null, and an
         # empty GIT_SSH_COMMAND breaks git over ssh, so remove those instead

@@ -29,8 +29,9 @@ set -euo pipefail
 source "$(dirname "$0")/_common.sh"
 # Once per run: the menu starts pull and push as child runs, which inherit this
 if [[ -z "${CLAUDE_SYNC_NOTICE_SHOWN:-}" ]]; then
-    show_script_update_notice "$(dirname "$0")"
     export CLAUDE_SYNC_NOTICE_SHOWN=1
+    # Run the new version with the same options
+    if update_sync_scripts "$(dirname "$0")"; then exec bash "$0" "$@"; fi
 fi
 
 # PARSE ARGS

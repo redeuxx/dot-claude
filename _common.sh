@@ -726,15 +726,17 @@ resolve_conflict_files() {
 
 # SCRIPT UPDATE CHECK
 
-# Tells the user (on stderr) when the scripts' own git checkout is behind its
-# upstream. Notify only, never auto-update. Silent when git is missing, the
-# scripts are not a git checkout, there is no upstream, or the fetch fails or
-# takes over 5 seconds (offline, dropped packets), so it can never block a sync.
-show_script_update_notice() {
-    local script_dir="$1" ssh_cmd pid i counts ahead behind
-    command -v git &>/dev/null || return 0
+# Fast-forwards the scripts' own git checkout when it is behind its upstream.
+# Returns 0 when it was updated, so the caller restarts, and 1 otherwise. Only
+# tells the user (on stderr) when it cannot fast-forward (local commits, or
+# local edits in the way). Silent when git is missing, the scripts are not a git
+# checkout, there is no upstream, or the fetch fails or takes over 5 seconds
+# (offline, dropped packets), so it can never block a sync.
+update_sync_scripts() {
+    local script_dir="$1" ssh_cmd pid i counts ahead behind edits clean=false
+    command -v git &>/dev/null || return 1
     # Only check a checkout that actually tracks these scripts
-    git -C "$script_dir" ls-files --error-unmatch _common.sh &>/dev/null || return 0
+    git -C "$script_dir" ls-files --error-unmatch _common.sh &>/dev/null || return 1
     # Never prompt for credentials, passphrases or host keys just for an update check
     ssh_cmd="${GIT_SSH_COMMAND:-}"
     if [[ -z "$ssh_cmd" ]] && ! git -C "$script_dir" config core.sshCommand &>/dev/null; then
@@ -756,23 +758,34 @@ show_script_update_notice() {
     if kill -0 "$pid" 2>/dev/null; then
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
-        return 0
+        return 1
     fi
-    wait "$pid" 2>/dev/null || return 0
-    counts=$(git -C "$script_dir" rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null) || return 0
-    read -r ahead behind <<< "$counts" || return 0
-    [[ "$ahead" =~ ^[0-9]+$ && "$behind" =~ ^[0-9]+$ ]] || return 0
-    (( behind > 0 )) || return 0
+    wait "$pid" 2>/dev/null || return 1
+    counts=$(git -C "$script_dir" rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null) || return 1
+    read -r ahead behind <<< "$counts" || return 1
+    [[ "$ahead" =~ ^[0-9]+$ && "$behind" =~ ^[0-9]+$ ]] || return 1
+    (( behind > 0 )) || return 1
     local y='' r=''
     _ui_err_color && { y=$'\033[33m'; r=$'\033[0m'; }
+    # status hides edits to assume-unchanged files (lowercase in ls-files -v)
+    if edits=$(git -C "$script_dir" status --porcelain --untracked-files=no 2>/dev/null) && [[ -z "$edits" ]] &&
+        edits=$(git -C "$script_dir" ls-files -v -- ':/' 2>/dev/null) && ! LC_ALL=C grep -q '^[a-z]' <<< "$edits"; then
+        clean=true
+    fi
     if (( ahead > 0 )); then
         printf '%sScript updates available:%s %s new commit(s) upstream, but your checkout also has %s local commit(s).\n  Merge or rebase in "%s" to update.\n\n' \
             "$y" "$r" "$behind" "$ahead" "$script_dir" >&2
+    elif git -C "$script_dir" merge --ff-only --quiet '@{upstream}' </dev/null &>/dev/null; then
+        printf 'Scripts updated (%s new commit(s)). Restarting...\n\n' "$behind" >&2
+        return 0
     else
-        printf '%sScript updates available:%s %s new commit(s) upstream. To update, run:\n  git -C "%s" pull --ff-only\n\n' \
+        # A file locked by another program can stop git halfway: put the old
+        # versions back, but never over the user's own edits
+        if [[ "$clean" == true ]]; then git -C "$script_dir" checkout --quiet -- ':/' &>/dev/null || true; fi
+        printf '%sScript updates available:%s %s new commit(s) upstream, but updating failed. To see why, run:\n  git -C "%s" pull --ff-only\n\n' \
             "$y" "$r" "$behind" "$script_dir" >&2
     fi
-    return 0
+    return 1
 }
 
 # PLUGIN SYNC
