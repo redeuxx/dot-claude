@@ -719,7 +719,12 @@ function Show-ScriptUpdateNotice {
     } catch {
         return
     } finally {
-        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        # Newer PowerShell versions set an empty variable when given $null, and an
+        # empty GIT_SSH_COMMAND breaks git over ssh, so remove those instead
+        foreach ($name in $names) {
+            if ($null -eq $saved[$name]) { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
     }
 }
 
